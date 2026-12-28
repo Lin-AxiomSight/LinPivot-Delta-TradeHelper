@@ -6,6 +6,12 @@
 
 <p align="center"><b>三角洲交易行上架助手</b> · 把「右键 → 出售 → 调价 → 上架」压缩成一次按键</p>
 
+<p align="center">
+  <a href="https://github.com/Lin-AxiomSight/LinPivot-Delta-TradeHelper/releases/latest">
+    <b>⬇️ 下载最新版</b>
+  </a>
+</p>
+
 > 三角洲交易行上架物品需要重复很多次固定点击，既枯燥又累。
 >
 > 本项目是一个轻量的个人自用工具，把整套上架流程压缩成一次按键，减少机械重复操作。
