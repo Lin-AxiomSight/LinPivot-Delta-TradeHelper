@@ -1,6 +1,6 @@
 ﻿#requires -RunAsAdministrator
 # ============================================================
-#  麟枢・LinPivot · 三角洲交易行助手  (模块化重构版)
+#  麟枢 LinPivot · 三角洲交易行上架助手 (v0.4.0)
 # ============================================================
 
 #region ---------- 0. 依赖 / DPI 感知 ----------
@@ -45,6 +45,8 @@ public class Native {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", SetLastError=true)] public static extern bool DestroyIcon(IntPtr hIcon);
     [DllImport("user32.dll")] public static extern bool ClipCursor(IntPtr lpRect);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
 
@@ -106,37 +108,73 @@ if ($consolePtr -ne [IntPtr]::Zero) { [Native]::ShowWindow($consolePtr, 0) | Out
 $script:ScriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:ConfigPath = Join-Path $script:ScriptDir "config.json"
 
-$script:StepDefs = @(
-    @{ Id = "s1"; Type = "key";   VkList = @(0x12, 0x44); VkLabel = "Alt+D";       Label = "右键后点击出售" }
-    @{ Id = "s2"; Type = "click"; Label = "上架按钮";                           Prompt = "鼠标移到【上架按钮】中心" }
-    @{ Id = "s3"; Type = "click"; Label = "点击价格输入框";                     Prompt = "鼠标移到【右侧<价格输入框>】中心" }
-    @{ Id = "s4"; Type = "key";   VkList = @(0x08, 0x0D); VkLabel = "退格+回车";  Label = "清空价格输入框" }
-    @{ Id = "s5"; Type = "click"; Label = "价格柱子选择";                       Prompt = "鼠标移到【右——>左第二个<售价柱子>】" }
-    @{ Id = "s6"; Type = "click"; Label = "选择最大出售数量";                   Prompt = "鼠标移到【右侧出售数量的<滑块>】最右端" }
-    @{ Id = "s7"; Type = "click"; Label = "最终上架";                           Prompt = "鼠标移到【底部<上架按钮>】中心" }
-)
+# 重复点击（枪支调价减号）的固定间隔：不抖动、不开放配置，改这里即可。
+# 每下总节拍 ≈ 本值 + 点击动作自带的 40ms 移动等待 + 20ms 按下保持（定时器 20ms 粒度还有一点自然误差）。
+$script:RepeatClickWaitMs = 40
+$script:RepeatMin = 0
+$script:RepeatMax = 50
+$script:RepeatDefault = 5
+$script:MaxDelayMs = 10000
+$script:ConfigVersion = 2
 
-$script:Config = [PSCustomObject]@{
-    Hotkeys  = [PSCustomObject]@{
-        Sell = @{ Vk = 0x2E; Name = "Delete" }
-        Stop = @{ Vk = 0x1B; Name = "Escape" }
-        Show = @{ Vk = 0x77; Name = "F8" }
+# 多套方案定义。步骤 Id 在同一方案内唯一；HasDelay 表示该步骤后有可配的延迟范围；
+# DelayFloor 为延迟安全下限（低于它会出问题，界面读写和加载配置时都会自动抬高到该值）；Repeat 表示可重复点击并配次数。
+$script:SchemeDefs = @(
+    @{
+        Id = "collectible"; Name = "收藏品"; Color = "#4F8EF7"; ActiveForeground = "#FFFFFF"; Ring = "#E64F8EF7"
+        Steps = @(
+            @{ Id = "s1"; Type = "key";   VkList = @(0x12, 0x44); VkLabel = "Alt+D";      Label = "右键点击出售";     HasDelay = $true;  DelayFloor = 570; Delay = @{ Min = 570; Max = 570 } }
+            @{ Id = "s2"; Type = "click"; Label = "上架按钮";                             Prompt = "在「出售」窗口右下角，找到绿色的【上架】按钮，把鼠标停在按钮正中央"; HasDelay = $true; DelayFloor = 700; Delay = @{ Min = 700; Max = 700 }; Guide = "s2.jpg"; GuideCaption = "出售窗口 → 右下角绿色「上架」按钮" }
+            @{ Id = "s3"; Type = "click"; Label = "点击价格输入框";                       Prompt = "在「上架物品」窗口右下角，找到「参考价格」下面显示数字的【价格输入框】，停在输入框正中央"; HasDelay = $true; DelayFloor = 1; Delay = @{ Min = 1; Max = 1 }; Guide = "s3.jpg"; GuideCaption = "参考价格下方的数字输入框" }
+            @{ Id = "s4"; Type = "key";   VkList = @(0x08, 0x0D); VkLabel = "退格+回车";  Label = "清空价格输入框";   HasDelay = $true;  DelayFloor = 1; Delay = @{ Min = 1; Max = 1 } }
+            @{ Id = "s5"; Type = "click"; Label = "价格柱子选择";                         Prompt = "在左侧柱状图里，找到要卖的价格柱子（通常从右往左第二个），停在柱子正中间"; HasDelay = $true; DelayFloor = 1; Delay = @{ Min = 1; Max = 1 }; Guide = "s5.jpg"; GuideCaption = "左侧柱状图 → 要选的价格柱子" }
+            @{ Id = "s6"; Type = "click"; Label = "选择最大出售数量";                     Prompt = "在右侧「出售数量」滑块条上，把鼠标停在滑块【最右端】的位置"; HasDelay = $true; DelayFloor = 1; Delay = @{ Min = 1; Max = 1 }; Guide = "s6.jpg"; GuideCaption = "出售数量滑块 → 最右端" }
+            @{ Id = "s7"; Type = "click"; Label = "最终上架";                             Prompt = "确认价格和数量后，把鼠标停在窗口底部绿色【上架】按钮正中央"; HasDelay = $false; Guide = "s7.jpg"; GuideCaption = "窗口底部绿色「上架」按钮" }
+        )
+    },
+    @{
+        Id = "firearm"; Name = "枪支"; Color = "#F5A623"; ActiveForeground = "#14171D"; Ring = "#E6F5A623"
+        Steps = @(
+            @{ Id = "f1"; Type = "key";   VkList = @(0x12, 0x44); VkLabel = "Alt+D";      Label = "右键点击出售";     HasDelay = $true;  DelayFloor = 570; Delay = @{ Min = 570; Max = 570 } }
+            @{ Id = "f2"; Type = "click"; Label = "上架按钮";                             Prompt = "在「出售」窗口右下角，找到绿色的【上架】按钮，把鼠标停在按钮正中央"; HasDelay = $true; DelayFloor = 700; Delay = @{ Min = 700; Max = 700 }; Guide = "s2.jpg"; GuideCaption = "出售窗口 → 右下角绿色「上架」按钮" }
+            @{ Id = "f3"; Type = "click"; Label = "点减号（调价）";                       Prompt = "在「上架物品」窗口右下角，找到价格输入框左侧的【− 减号】按钮，停在减号正中央"; HasDelay = $false; Repeat = $true; Guide = "f3.jpg"; GuideCaption = "价格输入框左侧的「− 减号」按钮" }
+            @{ Id = "f4"; Type = "click"; Label = "最终上架";                             Prompt = "确认价格和数量后，把鼠标停在窗口底部绿色【上架】按钮正中央"; HasDelay = $false; Guide = "s7.jpg"; GuideCaption = "窗口底部绿色「上架」按钮" }
+        )
     }
-    Delays   = [PSCustomObject]@{
-        s1 = @{ Min = 660; Max = 670 }
-        s2 = @{ Min = 700; Max = 750 }
-        s3 = @{ Min = 50;  Max = 100 }
-        s4 = @{ Min = 50;  Max = 100 }
-        s5 = @{ Min = 50;  Max = 100 }
-        s6 = @{ Min = 50;  Max = 100 }
+)
+$script:DelayFloorMap = @{}
+$script:StepDefMap = @{}
+foreach ($sch in $script:SchemeDefs) {
+    foreach ($st in $sch.Steps) {
+        if ($st.HasDelay) { $script:DelayFloorMap["$($sch.Id)|$($st.Id)"] = [int]$st.DelayFloor }
+        $script:StepDefMap["$($sch.Id)|$($st.Id)"] = $st
     }
-    Settings = [PSCustomObject]@{
-        ShowHintOnHide = $true
-        StatusPos      = "TopRight"
-    }
-    Points   = @{}
-    Screen   = @{ W = 0; H = 0 }
 }
+
+function New-DefaultConfig {
+    $cfg = [ordered]@{
+        Version = $script:ConfigVersion
+        ActiveScheme = $script:SchemeDefs[0].Id
+        Hotkeys = [ordered]@{
+            Sell = @{ Vk = 0; Name = "未绑定" }
+            Stop = @{ Vk = 0; Name = "未绑定" }
+            Show = @{ Vk = 121; Name = "F10" }
+        }
+        Settings = @{ ShowHintOnHide = $true; StatusPos = "TopRight" }
+        Schemes = [ordered]@{}
+        Screen = @{ W = 0; H = 0 }
+    }
+    foreach ($sch in $script:SchemeDefs) {
+        $sd = [ordered]@{ Delays = [ordered]@{}; Points = [ordered]@{}; Repeats = [ordered]@{} }
+        foreach ($st in $sch.Steps) {
+            if ($st.HasDelay) { $sd.Delays[$st.Id] = @{ Min = [int]$st.Delay.Min; Max = [int]$st.Delay.Max } }
+            if ($st.Repeat)   { $sd.Repeats[$st.Id] = $script:RepeatDefault }
+        }
+        $cfg.Schemes[$sch.Id] = $sd
+    }
+    return $cfg
+}
+$script:Config = New-DefaultConfig
 #endregion
 
 #region ---------- 4. 通用工具 ----------
@@ -147,6 +185,35 @@ function Get-RandomDelay([int]$min, [int]$max) {
 }
 function New-Brush([string]$hex) {
     return [System.Windows.Media.BrushConverter]::new().ConvertFromString($hex)
+}
+$script:BrandBitmap = $null
+function Get-BrandBitmap {
+    if ($script:BrandBitmap) { return $script:BrandBitmap }
+    $path = Join-Path $script:ScriptDir "assets\logo.png"
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+        $bmp.BeginInit()
+        $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+        $bmp.UriSource = [System.Uri]::new($path)
+        $bmp.EndInit()
+        $bmp.Freeze()
+        $script:BrandBitmap = $bmp
+        return $bmp
+    } catch { return $null }
+}
+function Set-WindowBrandImages($win) {
+    if (-not $win) { return }
+    $bmp = Get-BrandBitmap
+    if ($bmp) {
+        foreach ($name in @("BrandLogo", "StatusLogo")) {
+            $img = $win.FindName($name)
+            if ($img) { $img.Source = $bmp }
+        }
+        if ($win -eq $script:MainWindow) {
+            try { $win.Icon = $bmp } catch {}
+        }
+    }
 }
 function Get-KeyNameFromVk([int]$vk) {
     if ($vk -ge 0x30 -and $vk -le 0x39) { return [string][char]$vk }
@@ -180,24 +247,38 @@ function Wait-ForKeyPress([int]$timeoutMs = 5000) {
     }
     return 0
 }
+function Get-SchemeDef([string]$id) {
+    foreach ($s in $script:SchemeDefs) { if ($s.Id -eq $id) { return $s } }
+    return $script:SchemeDefs[0]
+}
 #endregion
 
 #region ---------- 5. 配置读写 ----------
 function Load-Config {
-    if (-not (Test-Path $script:ConfigPath)) { return }
+    $script:NeedWriteDefaultConfig = $false
+    if (-not (Test-Path -LiteralPath $script:ConfigPath)) { $script:NeedWriteDefaultConfig = $true; return }
     try {
-        $raw = Get-Content -Raw -Path $script:ConfigPath -Encoding UTF8 | ConvertFrom-Json
-        if ($raw.Hotkeys) {
-            foreach ($k in "Sell", "Stop", "Show") {
-                if ($raw.Hotkeys.$k) {
-                    $script:Config.Hotkeys.$k = @{ Vk = [int]$raw.Hotkeys.$k.Vk; Name = [string]$raw.Hotkeys.$k.Name }
-                }
+        $raw = Get-Content -LiteralPath $script:ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -eq $raw) { $script:NeedWriteDefaultConfig = $true; return }
+        # 旧版配置不迁移：不是 v2 结构就按默认空配置启动
+        if ($null -eq $raw.Version -or [int]$raw.Version -lt $script:ConfigVersion) { $script:NeedWriteDefaultConfig = $true; return }
+
+        if ($raw.ActiveScheme) {
+            $sid = [string]$raw.ActiveScheme
+            foreach ($sch in $script:SchemeDefs) {
+                if ($sch.Id -eq $sid) { $script:Config.ActiveScheme = $sid; break }
             }
         }
-        if ($raw.Delays) {
-            foreach ($k in "s1", "s2", "s3", "s4", "s5", "s6") {
-                if ($raw.Delays.$k) {
-                    $script:Config.Delays.$k = @{ Min = [int]$raw.Delays.$k.Min; Max = [int]$raw.Delays.$k.Max }
+        if ($raw.Hotkeys) {
+            foreach ($k in @("Sell", "Stop", "Show")) {
+                $h = $raw.Hotkeys.$k
+                if ($h) {
+                    $vk = 0
+                    if ([int]::TryParse([string]$h.Vk, [ref]$vk) -and $vk -ge 1 -and $vk -le 254) {
+                        $nm = [string]$h.Name
+                        if ([string]::IsNullOrWhiteSpace($nm)) { $nm = Get-KeyNameFromVk $vk }
+                        $script:Config.Hotkeys[$k] = @{ Vk = $vk; Name = $nm }
+                    }
                 }
             }
         }
@@ -205,48 +286,121 @@ function Load-Config {
             if ($null -ne $raw.Settings.ShowHintOnHide) { $script:Config.Settings.ShowHintOnHide = [bool]$raw.Settings.ShowHintOnHide }
             if ($raw.Settings.StatusPos) { $script:Config.Settings.StatusPos = [string]$raw.Settings.StatusPos }
         }
-        if ($raw.Points) {
-            foreach ($p in $raw.Points.PSObject.Properties) {
-                $rx = if ($null -ne $p.Value.RangeX) { [int]$p.Value.RangeX } else { 0 }
-                $ry = if ($null -ne $p.Value.RangeY) { [int]$p.Value.RangeY } else { 0 }
-                $script:Config.Points[$p.Name] = @{
-                    X = [int]$p.Value.X; Y = [int]$p.Value.Y
-                    RangeX = $rx; RangeY = $ry
-                    ScreenW = if ($null -ne $p.Value.ScreenW) { [int]$p.Value.ScreenW } else { 0 }
-                    ScreenH = if ($null -ne $p.Value.ScreenH) { [int]$p.Value.ScreenH } else { 0 }
+        if ($null -ne $raw.Schemes) {
+            foreach ($sch in $script:SchemeDefs) {
+                $rs = $raw.Schemes.($sch.Id)
+                if ($null -eq $rs) { continue }
+                $sd = $script:Config.Schemes[$sch.Id]
+
+                if ($null -ne $rs.Delays) {
+                    foreach ($st in $sch.Steps) {
+                        if (-not $st.HasDelay) { continue }
+                        $d = $rs.Delays.($st.Id)
+                        if ($null -eq $d) { continue }
+                        $mn = 0; $mx = 0
+                        if ([int]::TryParse([string]$d.Min, [ref]$mn) -and [int]::TryParse([string]$d.Max, [ref]$mx)) {
+                            if ($mn -ge 0 -and $mn -le $script:MaxDelayMs -and $mx -ge 0 -and $mx -le $script:MaxDelayMs) {
+                                $floor = 0
+                                $fk = "$($sch.Id)|$($st.Id)"
+                                if ($script:DelayFloorMap.ContainsKey($fk)) { $floor = [int]$script:DelayFloorMap[$fk] }
+                                if ($mn -lt $floor) { $mn = $floor }
+                                if ($mx -lt $floor) { $mx = $floor }
+                                if ($mx -lt $mn) { $mx = $mn }
+                                $sd.Delays[$st.Id] = @{ Min = $mn; Max = $mx }
+                            }
+                        }
+                    }
+                }
+                if ($null -ne $rs.Repeats) {
+                    foreach ($st in $sch.Steps) {
+                        if (-not $st.Repeat) { continue }
+                        $rp = $rs.Repeats.($st.Id)
+                        if ($null -eq $rp) { continue }
+                        $n = 0
+                        if ([int]::TryParse([string]$rp, [ref]$n)) {
+                            if ($n -lt $script:RepeatMin) { $n = $script:RepeatMin }
+                            if ($n -gt $script:RepeatMax) { $n = $script:RepeatMax }
+                            $sd.Repeats[$st.Id] = $n
+                        }
+                    }
+                }
+                if ($null -ne $rs.Points) {
+                    foreach ($st in $sch.Steps) {
+                        if ($st.Type -ne "click") { continue }
+                        $p = $rs.Points.($st.Id)
+                        if ($null -eq $p) { continue }
+                        $x = 0; $y = 0; $rx = 0; $ry = 0; $pw = 0; $ph = 0
+                        if ([int]::TryParse([string]$p.X, [ref]$x) -and [int]::TryParse([string]$p.Y, [ref]$y)) {
+                            [void][int]::TryParse([string]$p.RangeX, [ref]$rx)
+                            [void][int]::TryParse([string]$p.RangeY, [ref]$ry)
+                            [void][int]::TryParse([string]$p.ScreenW, [ref]$pw)
+                            [void][int]::TryParse([string]$p.ScreenH, [ref]$ph)
+                            if ($rx -lt 0) { $rx = 0 }
+                            if ($ry -lt 0) { $ry = 0 }
+                            $sd.Points[$st.Id] = @{ X = $x; Y = $y; RangeX = $rx; RangeY = $ry; ScreenW = $pw; ScreenH = $ph }
+                        }
+                    }
                 }
             }
         }
     } catch {}
 }
 function Save-Config {
-    $obj = [ordered]@{
-        Hotkeys  = [ordered]@{
-            Sell = @{ Vk = $script:Config.Hotkeys.Sell.Vk; Name = $script:Config.Hotkeys.Sell.Name }
-            Stop = @{ Vk = $script:Config.Hotkeys.Stop.Vk; Name = $script:Config.Hotkeys.Stop.Name }
-            Show = @{ Vk = $script:Config.Hotkeys.Show.Vk; Name = $script:Config.Hotkeys.Show.Name }
+    $out = [ordered]@{
+        Version      = $script:ConfigVersion
+        ActiveScheme = $script:ActiveSchemeId
+        Hotkeys      = [ordered]@{
+            Sell = [ordered]@{ Name = $script:Config.Hotkeys.Sell.Name; Vk = $script:Config.Hotkeys.Sell.Vk }
+            Stop = [ordered]@{ Name = $script:Config.Hotkeys.Stop.Name; Vk = $script:Config.Hotkeys.Stop.Vk }
+            Show = [ordered]@{ Name = $script:Config.Hotkeys.Show.Name; Vk = $script:Config.Hotkeys.Show.Vk }
         }
-        Delays   = [ordered]@{}
-        Settings = [ordered]@{
+        Settings     = [ordered]@{
             ShowHintOnHide = $script:Config.Settings.ShowHintOnHide
             StatusPos      = $script:Config.Settings.StatusPos
         }
-        Points   = [ordered]@{}
-        Screen   = @{ W = $script:Config.Screen.W; H = $script:Config.Screen.H }
+        Schemes      = [ordered]@{}
+        Screen       = [ordered]@{ W = $script:Config.Screen.W; H = $script:Config.Screen.H }
     }
-    foreach ($k in "s1", "s2", "s3", "s4", "s5", "s6") {
-        $obj.Delays[$k] = @{ Min = $script:Config.Delays.$k.Min; Max = $script:Config.Delays.$k.Max }
+    foreach ($sch in $script:SchemeDefs) {
+        $sd = [ordered]@{ Delays = [ordered]@{}; Points = [ordered]@{}; Repeats = [ordered]@{} }
+        $cur = $script:Config.Schemes[$sch.Id]
+        foreach ($st in $sch.Steps) {
+            if ($st.HasDelay) {
+                $d = $cur.Delays[$st.Id]
+                $sd.Delays[$st.Id] = [ordered]@{ Min = [int]$d.Min; Max = [int]$d.Max }
+            }
+            if ($st.Repeat) {
+                $sd.Repeats[$st.Id] = [int]$cur.Repeats[$st.Id]
+            }
+            if ($st.Type -eq "click") {
+                $p = $cur.Points[$st.Id]
+                if ($p) {
+                    $sd.Points[$st.Id] = [ordered]@{
+                        X = [int]$p.X; Y = [int]$p.Y; RangeX = [int]$p.RangeX; RangeY = [int]$p.RangeY
+                        ScreenW = [int]$p.ScreenW; ScreenH = [int]$p.ScreenH
+                    }
+                }
+            }
+        }
+        $out.Schemes[$sch.Id] = $sd
     }
-    foreach ($id in $script:Config.Points.Keys) {
-        $p = $script:Config.Points[$id]
-        $obj.Points[$id] = @{ X = $p.X; Y = $p.Y; RangeX = $p.RangeX; RangeY = $p.RangeY; ScreenW = $p.ScreenW; ScreenH = $p.ScreenH }
-    }
-    $obj | ConvertTo-Json -Depth 8 | Out-File -FilePath $script:ConfigPath -Encoding UTF8
+    $json = $out | ConvertTo-Json -Depth 12
+    try {
+        $enc = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($script:ConfigPath, $json, $enc)
+    } catch {}
 }
 
 Load-Config
+$script:ActiveSchemeId = [string]$script:Config.ActiveScheme
+$activeOk = $false
+foreach ($sch in $script:SchemeDefs) { if ($sch.Id -eq $script:ActiveSchemeId) { $activeOk = $true; break } }
+if (-not $activeOk) { $script:ActiveSchemeId = $script:SchemeDefs[0].Id; $script:Config.ActiveScheme = $script:ActiveSchemeId }
+$script:EditingScheme = $script:ActiveSchemeId
+
 $script:Config.Screen.W = [int][System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width
 $script:Config.Screen.H = [int][System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height
+if ($script:NeedWriteDefaultConfig) { Save-Config }
 #endregion
 
 #region ---------- 6. 鼠标锁 ----------
@@ -261,9 +415,12 @@ function Unlock-Mouse {
 #region ---------- 7. 状态机 ----------
 $script:State           = "Idle"
 $script:StepIndex       = 0
+$script:RepeatDone      = 0
+$script:ActiveSteps     = @()
 $script:StepTimer       = $null
 $script:LastStepTime    = 0
 $script:LastHotkeyTime  = 0
+$script:WindowHotkeyHintShown = $false
 $script:StatusWindow    = $null
 $script:MainWindow      = $null
 $script:HintWindow      = $null
@@ -273,6 +430,38 @@ $script:FocusWarned     = $false
 $script:RunStartTime    = $null
 $script:SoldCount       = 0
 $script:LastRoundTimeStr = "0"
+$script:RoundStartCursorX = -1
+$script:RoundStartCursorY = -1
+$script:UiDirty = $false
+$script:SuppressDirty = $false
+$script:AllowClose = $false
+$script:UnsavedDialogOpen = $false
+$script:UnsavedDialogPending = $false
+$script:UnsavedDialogWindow = $null
+$script:UnsavedChoice = "cancel"
+$script:ReadUiAdjusted = $false
+$script:ReadUiAdjustMsg = ""
+$script:NeedWriteDefaultConfig = $false
+
+function Update-DirtyIndicator {
+    if (-not $script:MainWindow) { return }
+    $btn = $script:MainWindow.FindName("BtnSave")
+    $hint = $script:MainWindow.FindName("TxtDirtyHint")
+    if (-not $btn) { return }
+    if ($script:UiDirty) {
+        $btn.Content = "保存配置 •"
+        $btn.ToolTip = "有未保存的修改"
+        if ($hint) { $hint.Visibility = "Visible" }
+    } else {
+        $btn.Content = "保存配置"
+        $btn.ToolTip = $null
+        if ($hint) { $hint.Visibility = "Collapsed" }
+    }
+}
+function Set-UiDirty([bool]$dirty) {
+    $script:UiDirty = $dirty
+    Update-DirtyIndicator
+}
 
 function Update-StatusIndicators {
     if ($script:StatusWindow) {
@@ -281,7 +470,7 @@ function Update-StatusIndicators {
             $color = switch ($script:State) {
                 "Running" { "#4CAF50" }
                 "Stopped" { "#E57373" }
-                default   { "#4A5060" }
+                default   { "#5E687D" }
             }
             $dot.Fill = New-Brush $color
             $dot.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
@@ -292,6 +481,11 @@ function Update-StatusIndicators {
                 $anim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
                 $dot.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $anim)
             }
+            $st = $script:StatusWindow.FindName("TxtState")
+            if ($st) {
+                if ($script:State -eq "Running") { $st.Text = "运行中"; $st.Foreground = New-Brush "#4CAF50" }
+                else { $st.Text = "待命"; $st.Foreground = New-Brush "#9AA3B5" }
+            }
         }
     }
     Update-StartButton
@@ -301,28 +495,34 @@ function Update-StartButton {
     $btn = $script:MainWindow.FindName("BtnStart")
     if (-not $btn) { return }
     $breath = $script:MainWindow.FindName("BreathDot")
-    if ($script:State -eq "Running") {
-        $btn.Content = "停止售卖"
-        $btn.Style = $script:MainWindow.FindResource("DangerButton")
-        if ($breath) {
-            $breath.Visibility = "Visible"
-            $anim = New-Object System.Windows.Media.Animation.DoubleAnimation(1.0, 0.3, [TimeSpan]::FromMilliseconds(750))
-            $anim.AutoReverse = $true
-            $anim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-            $breath.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $anim)
+    # 主界面在运行时本来就会隐藏，所以按钮始终固定为“启动售卖”，不做文案/样式切换
+    $btn.Content = "启动售卖"
+    $btn.Style = $script:MainWindow.FindResource("PrimaryButton")
+    if ($breath) {
+        $breath.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
+        $breath.Visibility = "Collapsed"
+    }
+    $missing = 0
+    $scheme = Get-SchemeDef $script:ActiveSchemeId
+    $sd = $script:Config.Schemes[$scheme.Id]
+    if ($sd) {
+        foreach ($d in $scheme.Steps) {
+            if ($d.Type -eq "click" -and -not $sd.Points.Contains($d.Id)) { $missing++ }
         }
+    }
+    if ($missing -gt 0) {
+        $btn.IsEnabled = $false
+        $btn.Opacity = 0.42
+        $btn.ToolTip = "请先配置当前方案的全部坐标"
     } else {
-        $btn.Content = "启动售卖"
-        $btn.Style = $script:MainWindow.FindResource("PrimaryButton")
-        if ($breath) {
-            $breath.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
-            $breath.Visibility = "Collapsed"
-        }
+        $btn.IsEnabled = $true
+        $btn.Opacity = 1.0
+        $btn.ToolTip = "打开悬浮小窗；小窗显示时，售卖热键才会生效"
     }
 }
 
 function Invoke-SellStep([int]$idx) {
-    $def = $script:StepDefs[$idx]
+    $def = $script:ActiveSteps[$idx]
     if ($def.Type -eq "key") {
         $keys = $def.VkList
         if ($keys.Count -eq 2 -and $keys[0] -eq 0x12) {
@@ -338,7 +538,7 @@ function Invoke-SellStep([int]$idx) {
         }
     }
     elseif ($def.Type -eq "click") {
-        $p = $script:Config.Points[$def.Id]
+        $p = $script:Config.Schemes[$script:ActiveSchemeId].Points[$def.Id]
         if (-not $p) { return }
         $rx = if ($p.RangeX -gt 0) { $p.RangeX } else { 0 }
         $ry = if ($p.RangeY -gt 0) { $p.RangeY } else { 0 }
@@ -356,24 +556,44 @@ function Invoke-SellStep([int]$idx) {
 
 function Start-SellSequence {
     if ($script:State -eq "Running") { return }
-    $missing = @()
-    foreach ($d in $script:StepDefs) {
-        if ($d.Type -eq "click" -and -not $script:Config.Points.ContainsKey($d.Id)) {
-            $missing += $d.Label
-        }
+    $scheme = Get-SchemeDef $script:ActiveSchemeId
+    $steps = @($scheme.Steps)
+    $missing = 0
+    foreach ($d in $steps) {
+        if ($d.Type -eq "click" -and -not $script:Config.Schemes[$scheme.Id].Points.Contains($d.Id)) { $missing++ }
     }
-    if ($missing.Count -gt 0) { Show-Toast "请先配置坐标"; return }
+    if ($missing -gt 0) { Show-Toast "【$($scheme.Name)】还有 $missing 个坐标未配置"; return }
 
+    # 起手前一次性校验分辨率（每个点记录了拾取时的屏幕分辨率）
+    try {
+        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $curW = [int]$b.Width; $curH = [int]$b.Height
+        foreach ($d in $steps) {
+            if ($d.Type -ne "click") { continue }
+            $p = $script:Config.Schemes[$scheme.Id].Points[$d.Id]
+            if ($p -and [int]$p.ScreenW -gt 0 -and [int]$p.ScreenH -gt 0) {
+                if ([int]$p.ScreenW -ne $curW -or [int]$p.ScreenH -ne $curH) {
+                    Show-Toast "分辨率已变化，请重新拾取坐标" -DurationMs 2200
+                    return
+                }
+            }
+        }
+    } catch {}
+
+    $script:ActiveSteps = $steps
     $script:TargetHwnd = [Native]::GetForegroundWindow()
     $script:FocusWarned = $false
     $script:StepIndex = 0
+    $script:RepeatDone = 0
     $script:State = "Running"
     $script:LastStepTime = [Environment]::TickCount
     $script:RunStartTime = [DateTime]::Now
 
-    # 起手立即锁死人类鼠标
+    # 起手立即锁死人类鼠标，并记住本轮开始时的鼠标位置（本轮结束或被打断时归还）
     $pt = New-Object Native+POINT
     [Native]::GetCursorPos([ref]$pt) | Out-Null
+    $script:RoundStartCursorX = [int]$pt.X
+    $script:RoundStartCursorY = [int]$pt.Y
     Lock-MouseAt $pt.X $pt.Y
 
     Update-StatusIndicators
@@ -381,7 +601,16 @@ function Start-SellSequence {
 }
 
 function Stop-SellSequence([bool]$success = $false) {
+    $restoreX = $script:RoundStartCursorX
+    $restoreY = $script:RoundStartCursorY
+    $script:RoundStartCursorX = -1
+    $script:RoundStartCursorY = -1
+
     Unlock-Mouse
+    # 无论正常卖完一轮还是中途被打断，都把鼠标放回按下“开始售卖”时的位置
+    if ($restoreX -ge 0 -and $restoreY -ge 0) {
+        try { [Native]::SetCursorPos($restoreX, $restoreY) | Out-Null } catch {}
+    }
 
     if ($success) {
         $script:SoldCount++
@@ -392,8 +621,10 @@ function Stop-SellSequence([bool]$success = $false) {
     } else {
         $script:LastRoundTimeStr = "0"
     }
+    # 中途打断不保留进度：一律回到 Idle + 第 0 步，下次按售卖从头开始
     $script:State = "Idle"
     $script:StepIndex = 0
+    $script:RepeatDone = 0
     $script:FocusWarned = $false
     $script:RunStartTime = $null
     if ($script:StepTimer) { $script:StepTimer.Stop() }
@@ -406,7 +637,7 @@ function Update-StatusWindowText {
     $t = $script:StatusWindow.FindName("StatRunTime")
     $c = $script:StatusWindow.FindName("StatSoldCount")
     if ($t) { $t.Text = $script:LastRoundTimeStr }
-    if ($c) { $c.Text = "$($script:SoldCount) 次" }
+    if ($c) { $c.Text = [string]$script:SoldCount }
 }
 
 function On-StepTimerTick {
@@ -414,6 +645,9 @@ function On-StepTimerTick {
         if ($script:State -ne "Running") { return }
         $now = [Environment]::TickCount
         $wait = 0
+        $totalSteps = $script:ActiveSteps.Count
+        if ($totalSteps -le 0) { Stop-SellSequence; return }
+
         if ($script:StepIndex -eq 0) {
             if (Test-KeyDown $script:Config.Hotkeys.Sell.Vk) { $script:LastStepTime = $now; return }
             $curFg = [Native]::GetForegroundWindow()
@@ -424,21 +658,54 @@ function On-StepTimerTick {
             }
             $script:FocusWarned = $false
             $wait = 150
-        }
-        $prevIdx = $script:StepIndex - 1
-        if ($prevIdx -ge 0) {
-            $prevId = $script:StepDefs[$prevIdx].Id
-            $d = $script:Config.Delays.$prevId
-            if ($d) { $wait = Get-RandomDelay $d.Min $d.Max }
+        } else {
+            $curDef = $script:ActiveSteps[$script:StepIndex]
+            if ($curDef -and $curDef.Repeat -and $script:RepeatDone -gt 0) {
+                # 重复点击中途：固定间隔，不抖动
+                $wait = $script:RepeatClickWaitMs
+            } else {
+                $prevDef = $script:ActiveSteps[$script:StepIndex - 1]
+                if ($prevDef) {
+                    if ($prevDef.Repeat) {
+                        $wait = $script:RepeatClickWaitMs
+                    } elseif ($prevDef.HasDelay) {
+                        $d = $script:Config.Schemes[$script:ActiveSchemeId].Delays[$prevDef.Id]
+                        if ($d) { $wait = Get-RandomDelay ([int]$d.Min) ([int]$d.Max) }
+                    }
+                }
+            }
         }
         if (($now - $script:LastStepTime) -lt $wait) { return }
+
+        $def = $script:ActiveSteps[$script:StepIndex]
+
+        if ($def.Repeat) {
+            $count = [int]$script:Config.Schemes[$script:ActiveSchemeId].Repeats[$def.Id]
+            if ($count -lt $script:RepeatMin) { $count = $script:RepeatMin }
+            if ($count -gt $script:RepeatMax) { $count = $script:RepeatMax }
+            if ($count -le 0) {
+                # 次数为 0：跳过本步骤
+                $script:RepeatDone = 0
+                $script:StepIndex++
+                $script:LastStepTime = [Environment]::TickCount
+                if ($script:StepIndex -ge $totalSteps) { Stop-SellSequence -success $true }
+                return
+            }
+            Invoke-SellStep $script:StepIndex
+            $script:LastStepTime = [Environment]::TickCount
+            $script:RepeatDone++
+            if ($script:RepeatDone -ge $count) {
+                $script:RepeatDone = 0
+                $script:StepIndex++
+                if ($script:StepIndex -ge $totalSteps) { Stop-SellSequence -success $true }
+            }
+            return
+        }
 
         Invoke-SellStep $script:StepIndex
         $script:LastStepTime = [Environment]::TickCount
         $script:StepIndex++
-        if ($script:StepIndex -ge $script:StepDefs.Count) {
-            Stop-SellSequence -success $true
-        }
+        if ($script:StepIndex -ge $totalSteps) { Stop-SellSequence -success $true }
     } catch {
         Stop-SellSequence
     }
@@ -449,7 +716,7 @@ function On-StepTimerTick {
 $xamlMain = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="麟枢 · 三角洲交易行助手" Width="860" Height="700"
+        Title="麟枢 · 三角洲交易行上架助手" Width="860" Height="700"
         WindowStartupLocation="CenterScreen"
         Background="#0F1115" Foreground="#E4E7EC"
         FontFamily="Microsoft YaHei UI, Microsoft YaHei"
@@ -483,46 +750,28 @@ $xamlMain = @"
 
         <Style x:Key="PrimaryButton" TargetType="Button">
             <Setter Property="Foreground" Value="#FFFFFF"/>
-            <Setter Property="Background" Value="#2E7D32"/>
+            <Setter Property="Background" Value="#1F9D63"/>
             <Setter Property="Height" Value="40"/>
             <Setter Property="MinWidth" Value="160"/>
             <Setter Property="Padding" Value="24,0"/>
-            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="FontSize" Value="14.5"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="BorderBrush" Value="#2E7D32"/>
+            <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd" Background="#2E7D32" CornerRadius="6"
+                        <Border x:Name="bd" Background="#1F9D63" CornerRadius="8"
                                 BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Trigger.EnterActions>
-                                    <BeginStoryboard>
-                                        <Storyboard>
-                                            <ColorAnimation Storyboard.TargetName="bd"
-                                                Storyboard.TargetProperty="(Border.Background).(SolidColorBrush.Color)"
-                                                To="#388E3C" Duration="0:0:0.15"/>
-                                        </Storyboard>
-                                    </BeginStoryboard>
-                                </Trigger.EnterActions>
-                                <Trigger.ExitActions>
-                                    <BeginStoryboard>
-                                        <Storyboard>
-                                            <ColorAnimation Storyboard.TargetName="bd"
-                                                Storyboard.TargetProperty="(Border.Background).(SolidColorBrush.Color)"
-                                                To="#2E7D32" Duration="0:0:0.15"/>
-                                        </Storyboard>
-                                    </BeginStoryboard>
-                                </Trigger.ExitActions>
+                                <Setter TargetName="bd" Property="Background" Value="#25B273"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="bd" Property="Background" Value="#1B5E20"/>
+                                <Setter TargetName="bd" Property="Background" Value="#178350"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -558,24 +807,25 @@ $xamlMain = @"
         </Style>
 
         <Style x:Key="SecondaryButton" TargetType="Button">
-            <Setter Property="Foreground" Value="#C8CDD8"/>
-            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#D2DAE8"/>
+            <Setter Property="Background" Value="#192130"/>
             <Setter Property="Height" Value="40"/>
             <Setter Property="MinWidth" Value="130"/>
             <Setter Property="Padding" Value="20,0"/>
-            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="FontSize" Value="14"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd" Background="Transparent" CornerRadius="6"
-                                BorderBrush="#3A3F4B" BorderThickness="1"
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8"
+                                BorderBrush="#2E394C" BorderThickness="1"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Background" Value="#252932"/>
+                                <Setter TargetName="bd" Property="Background" Value="#232D3F"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#42526B"/>
                                 <Setter Property="Foreground" Value="#FFFFFF"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -592,23 +842,23 @@ $xamlMain = @"
         </Style>
 
         <Style x:Key="BadgeButton" TargetType="Button">
-            <Setter Property="Foreground" Value="#7A8194"/>
-            <Setter Property="Background" Value="#2C313A"/>
-            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Foreground" Value="#98A6BD"/>
+            <Setter Property="Background" Value="#212A3A"/>
+            <Setter Property="FontSize" Value="12"/>
             <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
-            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Padding" Value="8,3"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="4"
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="5"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Background" Value="#3A4048"/>
-                                <Setter Property="Foreground" Value="#C8CDD8"/>
+                                <Setter TargetName="bd" Property="Background" Value="#303D54"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -618,7 +868,7 @@ $xamlMain = @"
 
         <Style x:Key="KbdButton" TargetType="Button">
             <Setter Property="Foreground" Value="#E4E7EC"/>
-            <Setter Property="Background" Value="#2C313A"/>
+            <Setter Property="Background" Value="#263248"/>
             <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
             <Setter Property="FontSize" Value="14"/>
             <Setter Property="Padding" Value="14,4"/>
@@ -638,23 +888,26 @@ $xamlMain = @"
         </Style>
 
         <Style x:Key="NumberBox" TargetType="TextBox">
-            <Setter Property="Background" Value="#252932"/>
-            <Setter Property="Foreground" Value="#C8CDD8"/>
-            <Setter Property="BorderBrush" Value="#3A3F4B"/>
+            <Setter Property="Background" Value="#192131"/>
+            <Setter Property="Foreground" Value="#DCE5F3"/>
+            <Setter Property="BorderBrush" Value="#303C50"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="4,4"/>
             <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
-            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontSize" Value="12.5"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
-                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="4"
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="5"
                                 BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
                             <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#42516A"/>
+                            </Trigger>
                             <Trigger Property="IsFocused" Value="True">
                                 <Setter TargetName="bd" Property="BorderBrush" Value="#4F8EF7"/>
                             </Trigger>
@@ -665,27 +918,27 @@ $xamlMain = @"
         </Style>
 
         <Style x:Key="TabRadio" TargetType="RadioButton">
-            <Setter Property="Foreground" Value="#8A90A0"/>
-            <Setter Property="FontSize" Value="16"/>
-            <Setter Property="FontWeight" Value="Medium"/>
-            <Setter Property="Padding" Value="20,14"/>
+            <Setter Property="Foreground" Value="#8D99AE"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="17,7"/>
+            <Setter Property="Margin" Value="0,0,6,0"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Grid>
-                            <Border x:Name="bd" Background="Transparent" BorderThickness="0,0,0,2"
-                                    BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
-                                <ContentPresenter ContentSource="Content" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
-                        </Grid>
+                        <Border x:Name="bd" Background="Transparent" BorderThickness="1"
+                                BorderBrush="Transparent" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter ContentSource="Content" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="bd" Property="BorderBrush" Value="#4F8EF7"/>
+                                <Setter TargetName="bd" Property="Background" Value="#21304A"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#34558A"/>
                                 <Setter Property="Foreground" Value="#FFFFFF"/>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter Property="Foreground" Value="#C8CDD8"/>
+                                <Setter Property="Foreground" Value="#D9E2F0"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -701,10 +954,10 @@ $xamlMain = @"
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="bd" Background="#1A1D24" CornerRadius="6"
-                                BorderBrush="#3A3F4B" BorderThickness="1">
+                        <Border x:Name="bd" Background="#1C2534" CornerRadius="6"
+                                BorderBrush="#344258" BorderThickness="1">
                             <Grid>
-                                <Rectangle x:Name="dot" Width="8" Height="8" Fill="#5C6270"
+                                <Rectangle x:Name="dot" Width="8" Height="8" Fill="#64728A"
                                            HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6"/>
                             </Grid>
                         </Border>
@@ -745,15 +998,15 @@ $xamlMain = @"
         </Style>
 
         <Style x:Key="ModernCheckBox" TargetType="CheckBox">
-            <Setter Property="Foreground" Value="#7A8194"/>
-            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Foreground" Value="#AEB9CC"/>
+            <Setter Property="FontSize" Value="13.5"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Border x:Name="box" Width="16" Height="16" CornerRadius="3"
-                                    Background="#252932" BorderBrush="#3A3F4B" BorderThickness="1"
+                                    Background="#1C2534" BorderBrush="#3A4860" BorderThickness="1"
                                     VerticalAlignment="Center" Margin="0,0,10,0">
                                 <Path x:Name="check" Data="M 2 6 L 5 9 L 11 3" Stroke="#FFFFFF" StrokeThickness="2"
                                       Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -799,7 +1052,13 @@ $xamlMain = @"
         </Style>
     </Window.Resources>
 
-    <Border BorderBrush="#2A2E38" BorderThickness="1" Background="#0F1115">
+    <Border BorderBrush="#262E3E" BorderThickness="1">
+        <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                <GradientStop Color="#11161F" Offset="0"/>
+                <GradientStop Color="#0C1016" Offset="1"/>
+            </LinearGradientBrush>
+        </Border.Background>
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
@@ -808,42 +1067,43 @@ $xamlMain = @"
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <Grid x:Name="HeaderBar" Grid.Row="0" Margin="24,20,32,0" Background="Transparent">
+            <Grid x:Name="HeaderBar" Grid.Row="0" Margin="24,18,24,0" Background="Transparent">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="0">
-                    <TextBlock Text="麟枢" FontSize="28" FontWeight="SemiBold" Foreground="#7FB8FF"/>
-                    <TextBlock Text="一件上架交易行" FontSize="14" Foreground="#7A8194" Margin="0,4,0,0"/>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Image x:Name="BrandLogo" Width="42" Height="42" Stretch="Uniform"
+                           RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center"/>
+                    <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="麟枢" FontSize="22" FontWeight="SemiBold" Foreground="#F3F7FD" VerticalAlignment="Center"/>
+                            <TextBlock Text="LinPivot" FontSize="11" Foreground="#7F91AC" VerticalAlignment="Bottom"
+                                       FontFamily="Cascadia Mono, Consolas" Margin="8,0,0,4"/>
+                        </StackPanel>
+                        <TextBlock Text="三角洲交易行上架助手" FontSize="12" Foreground="#7E8A9E" Margin="0,3,0,0"/>
+                    </StackPanel>
                 </StackPanel>
 
                 <Button Grid.Column="1" x:Name="BtnCloseMain" Style="{StaticResource CloseButton}"
-                        VerticalAlignment="Top" ToolTip="退出程序" Margin="0,0,8,0"/>
+                        VerticalAlignment="Center" ToolTip="退出程序" Margin="0,0,4,0"/>
             </Grid>
 
-            <Border Grid.Row="1" Margin="24,18,32,0" BorderBrush="#22262E" BorderThickness="0,0,0,1">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-
-                    <StackPanel Grid.Column="0" Orientation="Horizontal">
-                        <RadioButton x:Name="TabFlow" Content="上架流程" GroupName="MainTab"
-                                     IsChecked="True" Style="{StaticResource TabRadio}"/>
-                        <RadioButton x:Name="TabSettings" Content="设置" GroupName="MainTab"
-                                     Style="{StaticResource TabRadio}"/>
-                    </StackPanel>
-
-                    <Button Grid.Column="2" x:Name="BtnAddScheme" Content="+"
-                            Width="36" Height="32" Margin="0,0,8,8"
-                            Style="{StaticResource SecondaryButtonSmall}"
-                            FontSize="18" VerticalAlignment="Bottom"
-                            ToolTip="新增售卖方案（即将推出）"/>
-                </Grid>
+            <Border Grid.Row="1" Margin="24,14,24,0" BorderBrush="#222A37" BorderThickness="0,0,0,1">
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                    <StackPanel x:Name="SchemeTabs" Orientation="Horizontal"/>
+                    <Border Width="1" Height="16" Background="#2B3648" Margin="6,0,8,0" VerticalAlignment="Center"/>
+                    <RadioButton x:Name="TabSettings" GroupName="MainTab"
+                                 Style="{StaticResource TabRadio}" VerticalAlignment="Center"
+                                 ToolTip="按键、小窗位置与关于">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="12.5"
+                                       VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBlock Text="设置" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                </StackPanel>
             </Border>
 
             <Grid Grid.Row="2" Margin="24,20,32,14">
@@ -851,35 +1111,81 @@ $xamlMain = @"
                 <Grid x:Name="PanelFlow">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
-                    <Grid Grid.Row="0" Margin="0,0,0,14">
+                    <Grid Grid.Row="0" Margin="0,0,0,12">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Border Width="4" Height="16" Background="#4F8EF7" CornerRadius="2"
+                            <Border x:Name="FlowAccentBar" Width="4" Height="16" Background="#4F8EF7" CornerRadius="2"
                                     VerticalAlignment="Center" Margin="0,0,10,0"/>
-                            <TextBlock Text="操作流程配置" FontSize="15" FontWeight="SemiBold"
-                                       Foreground="#C8CDD8" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtSchemeTitle" Text="操作流程" FontSize="15" FontWeight="SemiBold"
+                                       Foreground="#EDF2F9" VerticalAlignment="Center"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtScreen" FontSize="13" Foreground="#5C6270"
-                                       VerticalAlignment="Center" Margin="0,0,14,0"/>
-                            <Button x:Name="BtnPickup" Content="⌖  一键可视化配置坐标"
-                                    Style="{StaticResource SecondaryButtonSmall}"/>
+                            <Border Background="#151B25" BorderBrush="#263041" BorderThickness="1" CornerRadius="6"
+                                    Padding="9,5" Margin="0,0,10,0" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path Data="M1,2 H11 V8 H1 Z M4,10 H8" Stroke="#7F8A9E" StrokeThickness="1.2"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Width="13" Height="12" Stretch="None" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock x:Name="TxtScreen" FontSize="12" Foreground="#8F9BB0"
+                                               FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
+                            <Button x:Name="BtnPickup" Content="重新配置坐标"
+                                    Style="{StaticResource SecondaryButtonSmall}"
+                                    ToolTip="重新拾取当前方案的全部点击坐标"/>
                         </StackPanel>
                     </Grid>
 
-                    <Border Grid.Row="1" Background="#1A1D24" CornerRadius="8"
-                            BorderBrush="#2A2E38" BorderThickness="1">
+                    <Border x:Name="RangeDelayTip" Grid.Row="1" Visibility="Collapsed" Background="#241F14"
+                            BorderBrush="#5C4A22" BorderThickness="1" CornerRadius="8" Padding="13,9" Margin="0,0,0,10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Width="22" Height="22" CornerRadius="11" Background="#483916" VerticalAlignment="Center">
+                                <TextBlock Text="!" FontSize="13" FontWeight="Bold" Foreground="#F5C06B"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock Grid.Column="1" Margin="10,0,12,0" VerticalAlignment="Center"
+                                       Foreground="#E7D3A5" FontSize="12.5" TextWrapping="Wrap"
+                                       Text="范围模式已配置完成：延迟是当前步骤执行后的等待时间，可在下方「延迟范围」列适当调大，更稳更安全。"/>
+                            <Button x:Name="BtnDismissRangeTip" Grid.Column="2" Content="知道了" VerticalAlignment="Center"
+                                    Background="Transparent" Foreground="#E3C98F" BorderBrush="#6B5628" BorderThickness="1"
+                                    Padding="10,4" FontSize="12" Cursor="Hand">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="5"
+                                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                                Padding="{TemplateBinding Padding}">
+                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="bd" Property="Background" Value="#3A2F1B"/>
+                                                <Setter Property="Foreground" Value="#FFE2A8"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+                        </Grid>
+                    </Border>
+
+                    <Border x:Name="TableBorder" Grid.Row="2" Background="#151B24" CornerRadius="10"
+                            BorderBrush="#283142" BorderThickness="1">
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="40"/>
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
 
-                            <Border Grid.Row="0" Background="#14171D" CornerRadius="8,8,0,0"
-                                    BorderBrush="#22262E" BorderThickness="0,0,0,1">
+                            <Border Grid.Row="0" Background="#10161F" CornerRadius="10,10,0,0"
+                                    BorderBrush="#222B39" BorderThickness="0,0,0,1">
                                 <Grid Margin="18,0,18,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
@@ -887,12 +1193,14 @@ $xamlMain = @"
                                         <ColumnDefinition Width="55"/>
                                         <ColumnDefinition Width="55"/>
                                         <ColumnDefinition Width="150"/>
+                                        <ColumnDefinition Width="60"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="步骤名" FontSize="13" Foreground="#5C6270" VerticalAlignment="Center"/>
-                                    <TextBlock Grid.Column="1" Text="坐标" FontSize="13" Foreground="#5C6270" VerticalAlignment="Center"/>
-                                    <TextBlock Grid.Column="2" Text="X 范围" FontSize="13" Foreground="#5C6270" VerticalAlignment="Center"/>
-                                    <TextBlock Grid.Column="3" Text="Y 范围" FontSize="13" Foreground="#5C6270" VerticalAlignment="Center"/>
-                                    <TextBlock Grid.Column="4" Text="延迟范围 (ms)" FontSize="13" Foreground="#5C6270" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="0" Text="步骤名" FontSize="12.5" Foreground="#8490A5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" Text="坐标" FontSize="12.5" Foreground="#8490A5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="2" Text="X 范围" FontSize="12.5" Foreground="#8490A5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="3" Text="Y 范围" FontSize="12.5" Foreground="#8490A5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="4" Text="延迟范围 (ms)" FontSize="12.5" Foreground="#8490A5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="5" Text="次数" FontSize="12.5" Foreground="#8490A5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 </Grid>
                             </Border>
 
@@ -902,87 +1210,129 @@ $xamlMain = @"
                         </Grid>
                     </Border>
 
-                    <TextBlock Grid.Row="2" Text="提示：小窗显示时售卖按键生效。更多快捷键、位置及此处的配置可在【设置】页自定义。"
-                               FontSize="12" Foreground="#5C6270" Margin="0,12,0,0"/>
+                    <Border x:Name="EmptyStateCard" Grid.Row="2" Background="#141A24" CornerRadius="10"
+                            BorderBrush="#283244" BorderThickness="1" Padding="28,24" Visibility="Collapsed">
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="560">
+                            <Border Background="#1B2C46" CornerRadius="10" Padding="10,4" HorizontalAlignment="Center">
+                                <TextBlock Text="首次使用" FontSize="12" Foreground="#8CB8FF" FontWeight="SemiBold"/>
+                            </Border>
+                            <TextBlock x:Name="TxtEmptyTitle" Text="先把「收藏品」的坐标配好" FontSize="22" FontWeight="Bold"
+                                       Foreground="#FFFFFF" HorizontalAlignment="Center" Margin="0,12,0,0"/>
+                            <TextBlock x:Name="TxtEmptySub" Text="当前还差 5 个点击坐标（共 5 个），配齐后自动生成完整步骤表。"
+                                       FontSize="13" Foreground="#8F9BB0" TextWrapping="Wrap" TextAlignment="Center" Margin="0,7,0,16"/>
+
+                            <Button x:Name="BtnEmptyPickup" Content="开始配置坐标" HorizontalAlignment="Center" Width="232" Height="42"
+                                    Background="#3A7AF0" Foreground="#FFFFFF" BorderThickness="0"
+                                    FontSize="14" FontWeight="SemiBold" Cursor="Hand">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8">
+                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="bd" Property="Background" Value="#4A87F5"/>
+                                            </Trigger>
+                                            <Trigger Property="IsPressed" Value="True">
+                                                <Setter TargetName="bd" Property="Background" Value="#326CD9"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,20,0,0">
+                                <Border Width="20" Height="20" CornerRadius="10" Background="#24364F" VerticalAlignment="Center">
+                                    <TextBlock Text="1" FontSize="11" FontWeight="Bold" Foreground="#BFD9FF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock Text="配置坐标" FontSize="12.5" Foreground="#AEB9CC" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="›" FontSize="14" Foreground="#4E5B70" Margin="11,0,11,0" VerticalAlignment="Center"/>
+                                <Border Width="20" Height="20" CornerRadius="10" Background="#223248" VerticalAlignment="Center">
+                                    <TextBlock Text="2" FontSize="11" FontWeight="Bold" Foreground="#9FB7D8" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock Text="启动售卖" FontSize="12.5" Foreground="#AEB9CC" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="›" FontSize="14" Foreground="#4E5B70" Margin="11,0,11,0" VerticalAlignment="Center"/>
+                                <Border Width="20" Height="20" CornerRadius="10" Background="#223248" VerticalAlignment="Center">
+                                    <TextBlock Text="3" FontSize="11" FontWeight="Bold" Foreground="#9FB7D8" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock Text="游戏内按热键" FontSize="12.5" Foreground="#AEB9CC" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
                 </Grid>
 
                 <Grid x:Name="PanelSettings" Visibility="Collapsed">
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,14">
+                        <StackPanel Margin="0,0,4,0">
+                            <Grid Margin="0,0,0,10">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <Border Width="4" Height="16" Background="#4F8EF7" CornerRadius="2"
                                             VerticalAlignment="Center" Margin="0,0,10,0"/>
                                     <TextBlock Text="按键绑定" FontSize="15" FontWeight="SemiBold"
-                                               Foreground="#C8CDD8" VerticalAlignment="Center"/>
+                                               Foreground="#EDF2F9" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Grid>
 
-                            <Border Height="56" Background="#1A1D24" CornerRadius="6"
-                                    Margin="0,0,0,8" BorderBrush="#22262E" BorderThickness="1">
-                                <Grid Margin="18,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="售卖 / 执行" FontSize="15"
-                                               Foreground="#C8CDD8" VerticalAlignment="Center"/>
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button x:Name="BtnSellKey" Style="{StaticResource KbdButton}"/>
-                                        <Button x:Name="BtnSellBind" Content="重新绑定"
-                                                Style="{StaticResource SecondaryButtonSmall}" Margin="12,0,0,0"/>
-                                    </StackPanel>
-                                </Grid>
+                            <Border Background="#151B24" CornerRadius="8" BorderBrush="#283142" BorderThickness="1" Padding="16,2">
+                                <StackPanel>
+                                    <Grid Height="44">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="售卖 / 执行" FontSize="14"
+                                                   Foreground="#D6DEEB" VerticalAlignment="Center"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="BtnSellKey" Style="{StaticResource KbdButton}" Height="30"/>
+                                            <Button x:Name="BtnSellBind" Content="重新绑定"
+                                                    Style="{StaticResource SecondaryButtonSmall}" Height="30" Margin="10,0,0,0"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <Border Height="1" Background="#222B39"/>
+                                    <Grid Height="44">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="紧急停止" FontSize="14"
+                                                   Foreground="#D6DEEB" VerticalAlignment="Center"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="BtnStopKey" Style="{StaticResource KbdButton}" Height="30"/>
+                                            <Button x:Name="BtnStopBind" Content="重新绑定"
+                                                    Style="{StaticResource SecondaryButtonSmall}" Height="30" Margin="10,0,0,0"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <Border Height="1" Background="#222B39"/>
+                                    <Grid Height="44">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="唤起小窗" FontSize="14"
+                                                   Foreground="#D6DEEB" VerticalAlignment="Center"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="BtnShowKey" Style="{StaticResource KbdButton}" Height="30"/>
+                                            <Button x:Name="BtnShowBind" Content="重新绑定"
+                                                    Style="{StaticResource SecondaryButtonSmall}" Height="30" Margin="10,0,0,0"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
                             </Border>
 
-                            <Border Height="56" Background="#1A1D24" CornerRadius="6"
-                                    Margin="0,0,0,8" BorderBrush="#22262E" BorderThickness="1">
-                                <Grid Margin="18,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="紧急停止" FontSize="15"
-                                               Foreground="#C8CDD8" VerticalAlignment="Center"/>
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button x:Name="BtnStopKey" Style="{StaticResource KbdButton}"/>
-                                        <Button x:Name="BtnStopBind" Content="重新绑定"
-                                                Style="{StaticResource SecondaryButtonSmall}" Margin="12,0,0,0"/>
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
+                            <TextBlock Text="两个键可以绑成同一个；卖错了，过程中再按一下立即打断本轮。"
+                                       FontSize="11.5" Foreground="#6F7B90" Margin="2,7,0,14" TextWrapping="Wrap"/>
 
-                            <Border Height="56" Background="#1A1D24" CornerRadius="6"
-                                    Margin="0,0,0,8" BorderBrush="#22262E" BorderThickness="1">
-                                <Grid Margin="18,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="唤起小窗" FontSize="15"
-                                               Foreground="#C8CDD8" VerticalAlignment="Center"/>
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button x:Name="BtnShowKey" Style="{StaticResource KbdButton}"/>
-                                        <Button x:Name="BtnShowBind" Content="重新绑定"
-                                                Style="{StaticResource SecondaryButtonSmall}" Margin="12,0,0,0"/>
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-
-                            <TextBlock Text="提示：将【售卖】与【紧急停止】绑定为同一按键，即可实现「按一下启动、再按一下立即停止」的切换模式。"
-                                       FontSize="12" Foreground="#5C6270" Margin="0,0,0,22" TextWrapping="Wrap"/>
-
-                            <Grid Margin="0,0,0,14">
+                            <Grid Margin="0,0,0,10">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <Border Width="4" Height="16" Background="#4F8EF7" CornerRadius="2"
                                             VerticalAlignment="Center" Margin="0,0,10,0"/>
                                     <TextBlock Text="小窗显示位置" FontSize="15" FontWeight="SemiBold"
-                                               Foreground="#C8CDD8" VerticalAlignment="Center"/>
+                                               Foreground="#EDF2F9" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Grid>
 
-                            <Border Background="#1A1D24" CornerRadius="6" Padding="18"
-                                    BorderBrush="#22262E" BorderThickness="1" Margin="0,0,0,22">
+                            <Border Background="#151B24" CornerRadius="8" Padding="16,10"
+                                    BorderBrush="#283142" BorderThickness="1" Margin="0,0,0,12">
                                 <StackPanel Orientation="Horizontal">
                                     <RadioButton x:Name="RbTopLeft" Tag="TL" GroupName="StatusPos"
                                                  Style="{StaticResource PosRadio}" ToolTip="左上角"/>
@@ -998,22 +1348,73 @@ $xamlMain = @"
                             </Border>
 
                             <CheckBox x:Name="ChkShowHint"
-                                      Content="收起小窗时，在屏幕中央提示唤出按键"
+                                      Content="收起小窗时提示“售卖已暂停”和唤出按键"
                                       Style="{StaticResource ModernCheckBox}"/>
+
+                            <Border Height="1" Background="#232B38" Margin="0,14,0,12"/>
+
+                            <Border Background="#172132" CornerRadius="9" BorderBrush="#334C72" BorderThickness="1" Padding="15,11">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <Grid Grid.Row="0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Lin-AxiomSight" FontSize="15" FontWeight="SemiBold" Foreground="#F5F9FF" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1" FontSize="13" Foreground="#D6E2F3" Margin="18,0,14,0"
+                                                   HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Run Text="觉得好用？去 GitHub 点个 "/><Run Text="Star" FontWeight="SemiBold" Foreground="#F2C65C"/><Run Text=" 支持一下"/>
+                                        </TextBlock>
+                                        <Button x:Name="BtnGitHub" Grid.Column="2" Content="GitHub ↗" VerticalAlignment="Center" Height="30"
+                                                Background="#1D2A40" Foreground="#9AC2FF" BorderBrush="#34558A" BorderThickness="1"
+                                                Padding="12,0" FontSize="12.5" FontWeight="SemiBold" Cursor="Hand"
+                                                ToolTip="打开 GitHub 仓库，点右上角 Star 支持作者">
+                                            <Button.Template>
+                                                <ControlTemplate TargetType="Button">
+                                                    <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="6"
+                                                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                                            Padding="{TemplateBinding Padding}">
+                                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="bd" Property="Background" Value="#263A59"/>
+                                                            <Setter TargetName="bd" Property="BorderBrush" Value="#4F7BC4"/>
+                                                            <Setter Property="Foreground" Value="#FFFFFF"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Button.Template>
+                                        </Button>
+                                    </Grid>
+                                    <TextBlock Grid.Row="1" Margin="0,7,0,0" TextTrimming="CharacterEllipsis">
+                                        <Run Text="github.com/Lin-AxiomSight/LinPivot-Delta-TradeHelper" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="#7E93B1"/><Run Text="  ·  v0.4.0  ·  MIT License" FontSize="10.5" Foreground="#7E91AD"/>
+                                    </TextBlock>
+                                </Grid>
+                            </Border>
                         </StackPanel>
                     </ScrollViewer>
                 </Grid>
             </Grid>
 
-            <Grid Grid.Row="3" Margin="24,0,32,16">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button x:Name="BtnSave" Content="保存配置"
-                            Style="{StaticResource SecondaryButton}" Margin="0,0,14,0"/>
-                    <Ellipse x:Name="BreathDot" Width="8" Height="8" Fill="#4CAF50"
-                             VerticalAlignment="Center" Margin="0,0,10,0" Visibility="Collapsed"/>
-                    <Button x:Name="BtnStart" Content="启动售卖" Style="{StaticResource PrimaryButton}"/>
-                </StackPanel>
-            </Grid>
+            <Border Grid.Row="3" BorderBrush="#202733" BorderThickness="0,1,0,0" Background="#0B0F15">
+                <Grid Margin="24,13,24,13">
+                    <TextBlock x:Name="TxtDirtyHint" Text="有未保存的修改" Foreground="#E8B95A" FontSize="12.5"
+                               VerticalAlignment="Center" HorizontalAlignment="Left" Visibility="Collapsed"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="BtnSave" Content="保存配置"
+                                Style="{StaticResource SecondaryButton}" Margin="0,0,12,0"/>
+                        <Ellipse x:Name="BreathDot" Width="8" Height="8" Fill="#4CAF50"
+                                 VerticalAlignment="Center" Margin="0,0,10,0" Visibility="Collapsed"/>
+                        <Button x:Name="BtnStart" Content="启动售卖" Style="{StaticResource PrimaryButton}" ToolTipService.ShowOnDisabled="True"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
         </Grid>
     </Border>
 </Window>
@@ -1022,68 +1423,100 @@ $xamlMain = @"
 $xamlModeSelect = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="选择拾取模式" Width="400" Height="280"
+        Title="选择拾取模式" Width="480" Height="326"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize">
-    <Border Background="#1A1D24" CornerRadius="8" BorderBrush="#2A2E38" BorderThickness="1">
-        <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="4" Opacity="0.6" Color="Black"/></Border.Effect>
+    <Border Background="#1A1D24" CornerRadius="10" BorderBrush="#3A4356" BorderThickness="1">
+        <Border.Effect><DropShadowEffect BlurRadius="26" ShadowDepth="5" Opacity="0.65" Color="Black"/></Border.Effect>
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="46"/>
+                <RowDefinition Height="50"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="60"/>
             </Grid.RowDefinitions>
 
             <Grid Grid.Row="0">
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0,0,0">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="22,0,0,0">
                     <Border Width="4" Height="16" Background="#4F8EF7" CornerRadius="2" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                    <TextBlock Text="请选择拾取模式" FontSize="15" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtModeTitle" Text="选择坐标拾取模式" FontSize="15" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center"/>
                 </StackPanel>
             </Grid>
-            <Border Grid.Row="0" Height="1" Background="#22262E" VerticalAlignment="Bottom"/>
+            <Border Grid.Row="0" Height="1" Background="#2A303D" VerticalAlignment="Bottom"/>
 
-            <StackPanel Grid.Row="1" Margin="20,16,20,0">
-                <Button x:Name="BtnModeExact" Height="64" Margin="0,0,0,12" Background="#252932" BorderBrush="#3A3F4B" BorderThickness="1" Cursor="Hand">
+            <StackPanel Grid.Row="1" Margin="22,16,22,0">
+                <Button x:Name="BtnModeExact" Height="82" Margin="0,0,0,12" Background="#232936" BorderBrush="#3D4759" BorderThickness="1" Cursor="Hand">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="6" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
-                                <StackPanel Margin="16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="精准拾取模式 (极简操作)" FontSize="15" FontWeight="SemiBold" Foreground="#E4E7EC"/>
-                                    <TextBlock Text="只记录鼠标中心坐标，范围强制清零。适合怕麻烦、追求速度的用户。" FontSize="13" Foreground="#7A8194" Margin="0,4,0,0"/>
-                                </StackPanel>
+                            <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                                <Grid Margin="16,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="44"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="36" Height="36" CornerRadius="8" Background="#22344F" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                        <Grid Width="22" Height="22">
+                                            <Ellipse Width="14" Height="14" Stroke="#7FB4FF" StrokeThickness="1.6" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            <Path Data="M11,1 L11,7 M11,15 L11,21 M1,11 L7,11 M15,11 L21,11" Stroke="#7FB4FF" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                            <Ellipse Width="4" Height="4" Fill="#EAF3FF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="精准模式" FontSize="15.5" FontWeight="SemiBold" Foreground="#F0F2F6" VerticalAlignment="Center"/>
+                                            <Border Background="#24406B" CornerRadius="4" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="推荐" FontSize="11" Foreground="#9CC6FF" FontWeight="SemiBold"/>
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock Text="配置方便，不容易出错" FontSize="13" Foreground="#9BA7BB" Margin="0,6,0,0"/>
+                                    </StackPanel>
+                                </Grid>
                             </Border>
                             <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="#4F8EF7"/><Setter TargetName="bd" Property="Background" Value="#2A2E38"/></Trigger>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="#4F8EF7"/><Setter TargetName="bd" Property="Background" Value="#2B3344"/></Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Button.Template>
                 </Button>
 
-                <Button x:Name="BtnModeRange" Height="64" Background="#252932" BorderBrush="#3A3F4B" BorderThickness="1" Cursor="Hand">
+                <Button x:Name="BtnModeRange" Height="82" Background="#232936" BorderBrush="#3D4759" BorderThickness="1" Cursor="Hand">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="6" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
-                                <StackPanel Margin="16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="范围拾取模式 (安全防误判)" FontSize="15" FontWeight="SemiBold" Foreground="#E4E7EC"/>
-                                    <TextBlock Text="可视化框选随机点击范围，模拟真人操作更安全。" FontSize="13" Foreground="#7A8194" Margin="0,4,0,0"/>
-                                </StackPanel>
+                            <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                                <Grid Margin="16,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="44"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="36" Height="36" CornerRadius="8" Background="#3A2F1F" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                        <Grid Width="22" Height="22">
+                                            <Rectangle Width="19" Height="16" RadiusX="2" RadiusY="2" Stroke="#F5B85C" StrokeThickness="1.5" StrokeDashArray="2 2" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            <Ellipse Width="3.5" Height="3.5" Fill="#FFD596" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="3,3,0,0"/>
+                                            <Ellipse Width="3.5" Height="3.5" Fill="#FFD596" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            <Ellipse Width="3.5" Height="3.5" Fill="#FFD596" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,4,3"/>
+                                        </Grid>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="范围模式" FontSize="15.5" FontWeight="SemiBold" Foreground="#F0F2F6" VerticalAlignment="Center"/>
+                                        <TextBlock Text="模仿人手随机偏移，安全更高些" FontSize="13" Foreground="#9BA7BB" Margin="0,6,0,0"/>
+                                    </StackPanel>
+                                </Grid>
                             </Border>
                             <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="#4F8EF7"/><Setter TargetName="bd" Property="Background" Value="#2A2E38"/></Trigger>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="#4F8EF7"/><Setter TargetName="bd" Property="Background" Value="#2B3344"/></Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Button.Template>
                 </Button>
             </StackPanel>
 
-            <Button x:Name="BtnModeCancel" Content="取消" HorizontalAlignment="Center" VerticalAlignment="Center" Grid.Row="2" Width="100" Height="32" Background="Transparent" Foreground="#7A8194" BorderThickness="1" BorderBrush="#3A3F4B" Cursor="Hand">
+            <Button x:Name="BtnModeCancel" Content="取消" HorizontalAlignment="Center" VerticalAlignment="Center" Grid.Row="2" Width="104" Height="32" Background="Transparent" Foreground="#9AA3B4" BorderThickness="1" BorderBrush="#3A3F4B" Cursor="Hand">
                 <Button.Template>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="6" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#252932"/></Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#252C3A"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Button.Template>
@@ -1107,17 +1540,100 @@ $xamlOverlay = @"
             </Grid>
         </Border>
 
-        <Border x:Name="TipsBox" Background="#F01A1D24" CornerRadius="8" BorderBrush="#3A3F4B" BorderThickness="1" Padding="24,20" Canvas.Left="30" Canvas.Top="30">
+        <Border x:Name="TipsBox" Width="430" Background="#F2171B23" CornerRadius="12" BorderBrush="#3B4558" BorderThickness="1" Padding="22,18,22,16" Canvas.Left="30" Canvas.Top="30">
             <Border.Effect><DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.6" Color="Black"/></Border.Effect>
             <StackPanel>
-                <TextBlock Text="调整随机偏移范围" FontSize="18" FontWeight="SemiBold" Foreground="#FFFFFF"/>
-                <TextBlock x:Name="TxtLiveRange" Text="当前偏移: X ±40, Y ±40" FontSize="16" Foreground="#4F8EF7" Margin="0,10,0,0" FontFamily="Cascadia Mono, Consolas"/>
-                <TextBlock Text="操作说明：" FontSize="14" Foreground="#7A8194" Margin="0,14,0,6"/>
-                <TextBlock Text="1. 按住【鼠标左键】可拖动框体位置。" FontSize="14" Foreground="#C8CDD8"/>
-                <TextBlock Text="2. 滚动【鼠标滚轮】等比缩放大小。" FontSize="14" Foreground="#C8CDD8" Margin="0,6,0,0"/>
-                <TextBlock Text="3. 【Shift+滚轮】调宽(X)，【Ctrl+滚轮】调高(Y)。" FontSize="14" Foreground="#F5C542" Margin="0,6,0,0"/>
-                <TextBlock Text="4. 调整好后按【F9键】确认。" FontSize="14" Foreground="#4F8EF7" FontWeight="SemiBold" Margin="0,14,0,0"/>
-                <TextBlock Text="5. 按【Esc键】取消本次拾取。" FontSize="14" Foreground="#7A8194" Margin="0,6,0,0"/>
+                <Grid>
+                    <StackPanel>
+                        <TextBlock Text="随机点击范围" FontSize="18" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                        <TextBlock Text="框选每次点击可能落点的范围" FontSize="12.5" Foreground="#8E99AD" Margin="0,4,0,0"/>
+                    </StackPanel>
+                    <Border HorizontalAlignment="Right" VerticalAlignment="Top" Background="#3A2F1F" CornerRadius="5" Padding="8,3">
+                        <TextBlock Text="范围模式" FontSize="11" Foreground="#F5C06B" FontWeight="SemiBold"/>
+                    </Border>
+                </Grid>
+
+                <Border Background="#10151D" CornerRadius="8" BorderBrush="#273142" BorderThickness="1" Padding="13,10" Margin="0,14,0,12">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="当前偏移" FontSize="12" Foreground="#8E99AD" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TxtLiveRange" Grid.Column="1" Text="X ±40px  ·  Y ±40px" FontSize="16" FontWeight="SemiBold" Foreground="#6FA8FF" FontFamily="Cascadia Mono, Consolas" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                </Border>
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,9">
+                        <Border Background="#232D3F" BorderBrush="#334155" BorderThickness="1" CornerRadius="4" Padding="7,2">
+                            <TextBlock Text="左键拖动" FontSize="11" Foreground="#C9D7EC"/>
+                        </Border>
+                        <TextBlock Text="移动范围框" FontSize="12.5" Foreground="#AEB8CA" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,9">
+                        <Border Background="#232D3F" BorderBrush="#334155" BorderThickness="1" CornerRadius="4" Padding="7,2">
+                            <TextBlock Text="滚轮" FontSize="11" Foreground="#C9D7EC"/>
+                        </Border>
+                        <TextBlock Text="整体缩放" FontSize="12.5" Foreground="#AEB8CA" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Background="#232D3F" BorderBrush="#334155" BorderThickness="1" CornerRadius="4" Padding="7,2">
+                            <TextBlock Text="Shift + 滚轮" FontSize="11" Foreground="#C9D7EC"/>
+                        </Border>
+                        <TextBlock Text="只调宽 X" FontSize="12.5" Foreground="#AEB8CA" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Background="#232D3F" BorderBrush="#334155" BorderThickness="1" CornerRadius="4" Padding="7,2">
+                            <TextBlock Text="Ctrl + 滚轮" FontSize="11" Foreground="#C9D7EC"/>
+                        </Border>
+                        <TextBlock Text="只调高 Y" FontSize="12.5" Foreground="#AEB8CA" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Grid>
+
+                <Border Height="1" Background="#2A3343" Margin="0,14,0,12"/>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="BtnRangeCancel" Grid.Column="1" Content="取消  Esc" Width="96" Height="34" Margin="0,0,10,0"
+                            Background="Transparent" Foreground="#9AA3B4" BorderBrush="#3A4356" BorderThickness="1" Cursor="Hand" FontSize="13">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="7" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#252C3A"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                    <Button x:Name="BtnRangeConfirm" Grid.Column="2" Content="确认  F9" Width="106" Height="34"
+                            Background="#3A7AF0" Foreground="#FFFFFF" BorderThickness="0" Cursor="Hand" FontSize="13" FontWeight="SemiBold">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="7">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#4A87F5"/></Trigger>
+                                    <Trigger Property="IsPressed" Value="True"><Setter TargetName="bd" Property="Background" Value="#326CD9"/></Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                </Grid>
             </StackPanel>
         </Border>
     </Canvas>
@@ -1127,67 +1643,160 @@ $xamlOverlay = @"
 $xamlStatus = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="麟枢" Width="136" Height="200" WindowStyle="None" AllowsTransparency="True"
+        Title="麟枢" Width="196" Height="224" WindowStyle="None" AllowsTransparency="True"
         Background="Transparent" Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize" ShowActivated="False">
-    <Border Background="#E61A1D24" CornerRadius="12" BorderBrush="#00000000" BorderThickness="0">
-        <StackPanel Margin="14" VerticalAlignment="Center">
-            <TextBlock Text="麟枢" FontSize="16" FontWeight="SemiBold" Foreground="#7FB8FF"
-                       HorizontalAlignment="Center" FontFamily="Microsoft YaHei UI"/>
-            <Ellipse x:Name="StatusDot" Width="14" Height="14" Fill="#4A5060"
-                     Margin="0,10,0,10" HorizontalAlignment="Center"/>
+    <Window.Resources>
+        <Style x:Key="CapButton" TargetType="Button">
+            <Setter Property="Foreground" Value="#A9BBD2"/>
+            <Setter Property="Background" Value="#1A283B"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="7"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="0">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.82"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="FooterButton" TargetType="Button">
+            <Setter Property="Foreground" Value="#C9DAEF"/>
+            <Setter Property="Background" Value="#17263A"/>
+            <Setter Property="BorderBrush" Value="#304966"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="7"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#243B57"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#4C6E97"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.8"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Grid>
+        <!-- 阴影单独放在底层，内容层不套 Effect，避免 WPF 把整棵控件树栅格化成“雾蒙蒙”的发虚字 -->
+        <Border x:Name="ShadowLayer" Margin="7" CornerRadius="15" Background="#FF0E1520">
+            <Border.Effect><DropShadowEffect BlurRadius="18" ShadowDepth="3" Opacity="0.55" Color="Black"/></Border.Effect>
+        </Border>
+        <Border x:Name="RootBorder" Margin="7" CornerRadius="14" BorderBrush="#E64F8EF7" BorderThickness="1.2">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#FF1D2A3E" Offset="0"/>
+                    <GradientStop Color="#FF101823" Offset="1"/>
+                </LinearGradientBrush>
+            </Border.Background>
+            <Grid Margin="12,9,12,10">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="24"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
 
-            <Grid Margin="0,0,0,12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" HorizontalAlignment="Center">
-                    <TextBlock Text="耗时(ms)" FontSize="10" Foreground="#5C6270" HorizontalAlignment="Center" Margin="0,0,0,2"/>
-                    <TextBlock x:Name="StatRunTime" Text="0" FontSize="12" Foreground="#E4E7EC" FontFamily="Cascadia Mono, Consolas" HorizontalAlignment="Center"/>
-                </StackPanel>
-                <StackPanel Grid.Column="1" HorizontalAlignment="Center">
-                    <TextBlock Text="已操作" FontSize="10" Foreground="#5C6270" HorizontalAlignment="Center" Margin="0,0,0,2"/>
-                    <TextBlock x:Name="StatSoldCount" Text="0 次" FontSize="12" Foreground="#E4E7EC" FontFamily="Cascadia Mono, Consolas" HorizontalAlignment="Center"/>
-                </StackPanel>
+                <Grid x:Name="DragHeader" Grid.Row="0" Background="Transparent" Height="24">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Image x:Name="StatusLogo" Width="16" Height="16" Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock Text="麟枢" FontSize="15" FontWeight="SemiBold" Foreground="#EAF2FF" FontFamily="Microsoft YaHei UI"/>
+                        <TextBlock Text="LinPivot" FontSize="8.5" Foreground="#8597B0" VerticalAlignment="Bottom" Margin="6,0,0,2" FontFamily="Cascadia Mono, Consolas"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse x:Name="StatusDot" Width="6" Height="6" Fill="#5E687D" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock x:Name="TxtState" Text="待命" FontSize="10.5" Foreground="#A8B6CA" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Grid>
+
+                <Grid Grid.Row="1">
+                    <StackPanel VerticalAlignment="Center">
+                        <Border Background="#0E1622" BorderBrush="#26364C" BorderThickness="1" CornerRadius="10"
+                                Padding="2" Height="34">
+                            <Grid x:Name="CapsulePanel"/>
+                        </Border>
+
+                        <Border Background="#0F1724" BorderBrush="#223247" BorderThickness="1" CornerRadius="9"
+                                Margin="0,10,0,0" Height="56">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="1"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock Text="耗时" FontSize="10" Foreground="#8494AB" HorizontalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,3,0,0">
+                                        <TextBlock x:Name="StatRunTime" Text="0" FontSize="14" FontWeight="SemiBold"
+                                                   Foreground="#F5F9FF" FontFamily="Cascadia Mono, Consolas"/>
+                                        <TextBlock Text=" ms" FontSize="9.5" Foreground="#8494AB" VerticalAlignment="Bottom" Margin="0,0,0,2"/>
+                                    </StackPanel>
+                                </StackPanel>
+                                <Border Grid.Column="1" Width="1" Background="#223247" Margin="0,11"/>
+                                <StackPanel Grid.Column="2" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock Text="已操作" FontSize="10" Foreground="#8494AB" HorizontalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,3,0,0">
+                                        <TextBlock x:Name="StatSoldCount" Text="0" FontSize="14" FontWeight="SemiBold"
+                                                   Foreground="#F5F9FF" FontFamily="Cascadia Mono, Consolas"/>
+                                        <TextBlock Text=" 次" FontSize="9.5" Foreground="#8494AB" VerticalAlignment="Bottom" Margin="0,0,0,2"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 透明大热区：覆盖标题栏以下、底部按钮以上的整块左右两半 -->
+                    <Grid x:Name="CapsuleHitGrid"/>
+                </Grid>
+
+                <Grid Grid.Row="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="6"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="BtnCfg" Grid.Column="0" Content="主界面" Style="{StaticResource FooterButton}"
+                            HorizontalAlignment="Stretch" ToolTip="打开主界面（售卖暂停，回来点「启动售卖」）"/>
+                    <Button x:Name="BtnMin" Grid.Column="2" Content="收起" Style="{StaticResource FooterButton}"
+                            HorizontalAlignment="Stretch" ToolTip="收起小窗并暂停售卖，可用唤起热键重新打开"/>
+                </Grid>
             </Grid>
-
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                <Button x:Name="BtnCfg" Content="⚙" Width="44" Height="32" Margin="1" FontSize="15"
-                        Background="#2C313A" Foreground="#C8CDD8" BorderThickness="0" Cursor="Hand">
-                    <Button.Template>
-                        <ControlTemplate TargetType="Button">
-                            <Border Background="{TemplateBinding Background}" CornerRadius="6">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
-                            <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#3A4048"/></Trigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Button.Template>
-                </Button>
-                <Button x:Name="BtnMin" Content="—" Width="44" Height="32" Margin="1" FontSize="15"
-                        Background="#2C313A" Foreground="#C8CDD8" BorderThickness="0" Cursor="Hand">
-                    <Button.Template>
-                        <ControlTemplate TargetType="Button">
-                            <Border Background="{TemplateBinding Background}" CornerRadius="6">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
-                            <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#3A4048"/></Trigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Button.Template>
-                </Button>
-            </StackPanel>
-        </StackPanel>
-    </Border>
+        </Border>
+    </Grid>
 </Window>
 "@
 
 $xamlHint = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="麟枢" Width="380" Height="64" WindowStyle="None" AllowsTransparency="True"
+        Title="麟枢" Width="460" Height="64" WindowStyle="None" AllowsTransparency="True"
         Background="Transparent" Topmost="True" ShowInTaskbar="False" ShowActivated="False" ResizeMode="NoResize">
     <Border x:Name="HintBorder" Background="#F01A1D24" CornerRadius="10"
             BorderBrush="#3A3F4B" BorderThickness="1" Opacity="1">
@@ -1202,23 +1811,29 @@ $xamlHint = @"
 $xamlPickup = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="麟枢 · 拾取" Width="380" Height="230"
+        Title="麟枢 · 坐标拾取引导" Width="660" Height="330"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
-        Topmost="True" WindowStartupLocation="CenterScreen" ResizeMode="NoResize">
-    <Border Background="#D91A1D24" CornerRadius="8" BorderBrush="#3A3F4B" BorderThickness="1">
-        <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="4" Opacity="0.6" Color="Black"/></Border.Effect>
-        <StackPanel>
-            <Grid Height="44">
+        Topmost="True" WindowStartupLocation="Manual" ShowInTaskbar="False" ResizeMode="NoResize">
+    <Border Background="#F5161920" CornerRadius="10" BorderBrush="#44506A" BorderThickness="1">
+        <Border.Effect><DropShadowEffect BlurRadius="26" ShadowDepth="6" Opacity="0.7" Color="Black"/></Border.Effect>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="46"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="48"/>
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0,0,0">
                     <Border Width="4" Height="16" Background="#4F8EF7" CornerRadius="2"
                             VerticalAlignment="Center" Margin="0,0,10,0"/>
-                    <TextBlock Text="麟枢 · 拾取" FontSize="14" FontWeight="SemiBold"
+                    <TextBlock x:Name="PickupTitle" Text="坐标拾取引导" FontSize="14" FontWeight="SemiBold"
                                Foreground="#FFFFFF" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="PickupStep" Text="坐标 1/5" FontSize="12" Foreground="#8B94A7" Margin="12,0,0,0" VerticalAlignment="Center"/>
                 </StackPanel>
                 <Button x:Name="BtnPickupClose" Content="×"
                         HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0"
                         Width="28" Height="28" FontSize="18"
-                        Background="Transparent" Foreground="#7A8194" BorderThickness="0" Cursor="Hand">
+                        Background="Transparent" Foreground="#8B94A7" BorderThickness="0" Cursor="Hand">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
                             <Border x:Name="bd" Background="Transparent" CornerRadius="4">
@@ -1234,46 +1849,338 @@ $xamlPickup = @"
                     </Button.Template>
                 </Button>
             </Grid>
-            <Border Height="1" Background="#2A2E38"/>
+            <Border Grid.Row="0" Height="1" Background="#2A303D" VerticalAlignment="Bottom"/>
 
-            <StackPanel Margin="20,14">
-                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                    <TextBlock x:Name="PickupStep" Text="步骤 1/5" FontSize="18" FontWeight="Bold"
-                               Foreground="#4F8EF7" VerticalAlignment="Center"/>
-                    <TextBlock Text="  ·  " FontSize="14" Foreground="#4A5060" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="PickupLabel" Text="点击上架按钮" FontSize="15"
-                               Foreground="#FFFFFF" VerticalAlignment="Center"/>
+            <Grid Grid.Row="1" Margin="20,14,20,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="278"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Margin="0,0,18,0">
+                    <TextBlock x:Name="PickupLabel" Text="上架按钮" FontSize="21" FontWeight="Bold" Foreground="#FFFFFF"/>
+                    <TextBlock x:Name="PickupPrompt" Text="把鼠标停在目标正中央" FontSize="13.5" Foreground="#CDD3DF"
+                               TextWrapping="Wrap" LineHeight="21" Margin="0,8,0,0"/>
+                    <Border Background="#B0101319" CornerRadius="6" Padding="12,8"
+                            BorderBrush="#2A303D" BorderThickness="1" Margin="0,10,0,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="当前鼠标坐标" FontSize="11" Foreground="#8B94A7" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="PickupCoord" Text="(-, -)" FontFamily="Cascadia Mono, Consolas"
+                                       FontSize="14" Foreground="#8FB7FF" Margin="12,0,0,0"/>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Text="鼠标停在目标正中央，不要点击；停稳后按 F9 确认。"
+                               FontSize="12" Foreground="#8B94A7" Margin="0,8,0,0" TextWrapping="Wrap"/>
                 </StackPanel>
-
-                <TextBlock x:Name="PickupPrompt" Text="鼠标移到目标位置"
-                           FontSize="13" Foreground="#C8CDD8" TextWrapping="Wrap" Margin="0,0,0,12"/>
-
-                <Border Background="#9914171D" CornerRadius="6" Padding="12,8"
-                        BorderBrush="#2A2E38" BorderThickness="1">
+                <Border Grid.Column="1" x:Name="GuideWrap" Background="#101319" CornerRadius="6"
+                        BorderBrush="#2E3646" BorderThickness="1" Padding="6">
                     <StackPanel>
-                        <TextBlock Text="当前坐标" FontSize="11" Foreground="#5C6270" Margin="0,0,0,2"/>
-                        <TextBlock x:Name="PickupCoord" Text="(-, -)"
-                                   FontFamily="Cascadia Mono, Consolas" FontSize="14" Foreground="#A0A6B4"/>
+                        <Image x:Name="GuideImage" Height="132" Stretch="Uniform"/>
+                        <TextBlock x:Name="GuideCaption" Text="" FontSize="11" Foreground="#96A0B4"
+                                   TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <Border Grid.Row="2" Background="#12151B" CornerRadius="0,0,10,10" BorderBrush="#2A303D" BorderThickness="0,1,0,0">
+                <Grid Margin="20,0">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Background="#1F2A3F" CornerRadius="4" BorderBrush="#4F8EF7" BorderThickness="1" Padding="7,3">
+                            <TextBlock Text="F9" FontSize="12" FontWeight="Bold" Foreground="#8FB7FF"/>
+                        </Border>
+                        <TextBlock Text="确认当前点" FontSize="12" Foreground="#CDD3DF" Margin="6,0,16,0" VerticalAlignment="Center"/>
+                        <Border Background="#222630" CornerRadius="4" BorderBrush="#3E4759" BorderThickness="1" Padding="7,3">
+                            <TextBlock Text="F7" FontSize="12" FontWeight="Bold" Foreground="#AEB6C6"/>
+                        </Border>
+                        <TextBlock Text="上一步" FontSize="12" Foreground="#9AA3B4" Margin="6,0,16,0" VerticalAlignment="Center"/>
+                        <Border Background="#222630" CornerRadius="4" BorderBrush="#3E4759" BorderThickness="1" Padding="7,3">
+                            <TextBlock Text="Esc" FontSize="12" FontWeight="Bold" Foreground="#AEB6C6"/>
+                        </Border>
+                        <TextBlock Text="取消" FontSize="12" Foreground="#9AA3B4" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <Button x:Name="BtnPickupPrev" Content="← 上一步" HorizontalAlignment="Right" VerticalAlignment="Center"
+                            Width="86" Height="28" FontSize="12" Cursor="Hand"
+                            Background="#252C3A" Foreground="#D5DAE4" BorderBrush="#44506A" BorderThickness="1">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="5"
+                                        BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="bd" Property="Background" Value="#333D50"/>
+                                    </Trigger>
+                                    <Trigger Property="IsEnabled" Value="False">
+                                        <Setter TargetName="bd" Property="Opacity" Value="0.35"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</Window>
+"@
+
+$xamlUnsaved = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="未保存的修改" Width="430" Height="212"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True">
+    <Window.Resources>
+        <Style x:Key="DlgBtn" TargetType="Button">
+            <Setter Property="Background" Value="#232B38"/>
+            <Setter Property="Foreground" Value="#D5DDEA"/>
+            <Setter Property="BorderBrush" Value="#3C4A60"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="7"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#2E3A4D"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="DlgDanger" TargetType="Button" BasedOn="{StaticResource DlgBtn}">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#E8928A"/>
+            <Setter Property="BorderBrush" Value="#6B3A38"/>
+        </Style>
+        <Style x:Key="DlgPrimary" TargetType="Button" BasedOn="{StaticResource DlgBtn}">
+            <Setter Property="Background" Value="#3A7AF0"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#3A7AF0"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+    </Window.Resources>
+    <Border Background="#1A1F29" CornerRadius="12" BorderBrush="#3C475A" BorderThickness="1">
+        <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.6" Color="Black"/></Border.Effect>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="62"/>
+            </Grid.RowDefinitions>
+            <StackPanel Margin="26,20,26,0">
+                <StackPanel Orientation="Horizontal">
+                    <Border Width="4" Height="18" Background="#F5C542" CornerRadius="2" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock Text="有未保存的修改" FontSize="17" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center"/>
+                </StackPanel>
+                <TextBlock Text="当前修改还没有写入配置文件。要先保存再退出吗？" FontSize="13" Foreground="#AEB8CA"
+                           Margin="14,10,0,0" TextWrapping="Wrap" LineHeight="20"/>
+            </StackPanel>
+            <Border Grid.Row="1" Background="#151922" CornerRadius="0,0,12,12" BorderBrush="#2A3342" BorderThickness="0,1,0,0">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,22,0">
+                    <Button x:Name="BtnUnsavedCancel" Content="取消" Width="76" Height="34" Style="{StaticResource DlgBtn}" Margin="0,0,10,0"/>
+                    <Button x:Name="BtnUnsavedDiscard" Content="不保存退出" Width="104" Height="34" Style="{StaticResource DlgDanger}" Margin="0,0,10,0"/>
+                    <Button x:Name="BtnUnsavedSave" Content="保存并退出" Width="104" Height="34" Style="{StaticResource DlgPrimary}"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Border>
+</Window>
+"@
+
+$xamlHotkeySetup = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="绑定售卖按键" Width="480" Height="288"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True">
+    <Window.Resources>
+        <Style x:Key="DlgBtn" TargetType="Button">
+            <Setter Property="Background" Value="#232B38"/>
+            <Setter Property="Foreground" Value="#D5DDEA"/>
+            <Setter Property="BorderBrush" Value="#3C4A60"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="7"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#2E3A4D"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="DlgPrimary" TargetType="Button" BasedOn="{StaticResource DlgBtn}">
+            <Setter Property="Background" Value="#3A7AF0"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#3A7AF0"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="7"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#4A87F5"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.35"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Border Background="#1A1F29" CornerRadius="12" BorderBrush="#3C475A" BorderThickness="1">
+        <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.6" Color="Black"/></Border.Effect>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="62"/>
+            </Grid.RowDefinitions>
+            <StackPanel Margin="26,19,26,0">
+                <StackPanel Orientation="Horizontal">
+                    <Border Width="4" Height="18" Background="#4F8EF7" CornerRadius="2" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock Text="开始前，先绑定按键" FontSize="17" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center"/>
+                </StackPanel>
+                <Border Background="#141A24" CornerRadius="8" BorderBrush="#2B384C" BorderThickness="1" Padding="14,2" Margin="0,14,0,0">
+                    <StackPanel>
+                        <Grid Height="46">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="售卖 / 执行" FontSize="13.5" Foreground="#D6DEEB" VerticalAlignment="Center"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Border Background="#212B3B" CornerRadius="5" MinWidth="70" Height="28" Padding="8,0"
+                                        BorderBrush="#37465C" BorderThickness="1">
+                                    <TextBlock x:Name="TxtSetupSellKey" Text="未绑定" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="#F0C76A" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               FontFamily="Cascadia Mono, Consolas, Microsoft YaHei UI"/>
+                                </Border>
+                                <Button x:Name="BtnSetupSell" Content="绑定按键" Style="{StaticResource DlgBtn}"
+                                        Width="88" Height="30" Margin="8,0,0,0"/>
+                            </StackPanel>
+                        </Grid>
+                        <Border Height="1" Background="#222D3D"/>
+                        <Grid Height="46">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="紧急停止" FontSize="13.5" Foreground="#D6DEEB" VerticalAlignment="Center"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Border Background="#212B3B" CornerRadius="5" MinWidth="70" Height="28" Padding="8,0"
+                                        BorderBrush="#37465C" BorderThickness="1">
+                                    <TextBlock x:Name="TxtSetupStopKey" Text="未绑定" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="#F0C76A" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               FontFamily="Cascadia Mono, Consolas, Microsoft YaHei UI"/>
+                                </Border>
+                                <Button x:Name="BtnSetupStop" Content="绑定按键" Style="{StaticResource DlgBtn}"
+                                        Width="88" Height="30" Margin="8,0,0,0"/>
+                            </StackPanel>
+                        </Grid>
                     </StackPanel>
                 </Border>
 
-                <TextBlock Text="按 F9 确认 · 按 Esc 取消" FontSize="13" Foreground="#4F8EF7" FontWeight="SemiBold"
-                           HorizontalAlignment="Center" Margin="0,16,0,0"/>
+                <Border Background="#232015" BorderBrush="#574A24" BorderThickness="1" CornerRadius="7" Padding="11,8" Margin="0,10,0,0">
+                    <TextBlock Text="两个键可以绑成同一个；卖错了，过程中再按一下立即打断本轮。"
+                               FontSize="12.5" Foreground="#E6D3A0" TextWrapping="Wrap" LineHeight="19"/>
+                </Border>
             </StackPanel>
-        </StackPanel>
+            <Border Grid.Row="1" Background="#151922" CornerRadius="0,0,12,12" BorderBrush="#2A3342" BorderThickness="0,1,0,0">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,22,0">
+                    <Button x:Name="BtnSetupCancel" Content="稍后再说" Width="90" Height="34" Style="{StaticResource DlgBtn}" Margin="0,0,10,0"/>
+                    <Button x:Name="BtnSetupStart" Content="绑定完成并启动" Width="128" Height="34" Style="{StaticResource DlgPrimary}" IsEnabled="False"/>
+                </StackPanel>
+            </Border>
+        </Grid>
     </Border>
 </Window>
 "@
 
 $script:MainWindow   = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$xamlMain)))
 $script:StatusWindow = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$xamlStatus)))
+Set-WindowBrandImages $script:MainWindow
+Set-WindowBrandImages $script:StatusWindow
 $script:HintWindow   = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$xamlHint)))
 #endregion
 
 #region ---------- 9. UI 初始化 ----------
 $script:StatusWindow.Add_IsVisibleChanged({ Register-AllHotkeys })
 
-$script:StatusWindow.Add_MouseLeftButtonDown({ try { $script:StatusWindow.DragMove() } catch {} })
+# 悬浮小窗：不抢焦点（WS_EX_NOACTIVATE + WM_MOUSEACTIVATE 返回 MA_NOACTIVATE）
+$script:StatusHwndSource = $null
+$script:StatusWindow.Add_SourceInitialized({
+    try {
+        $helper = New-Object System.Windows.Interop.WindowInteropHelper($script:StatusWindow)
+        $hwnd = $helper.Handle
+        if ($hwnd -ne [IntPtr]::Zero) {
+            $ex = [Native]::GetWindowLongPtr($hwnd, -20).ToInt64()
+            $ex = $ex -bor 0x08000000 -bor 0x00000080
+            [Native]::SetWindowLongPtr($hwnd, -20, [IntPtr]$ex) | Out-Null
+            $script:StatusHwndSource = [System.Windows.Interop.HwndSource]::FromHwnd($hwnd)
+            $script:StatusHwndSource.AddHook([System.Windows.Interop.HwndSourceHook]{
+                param($h, $msg, $wParam, $lParam, [ref]$handled)
+                if ($msg -eq 0x0021) { $handled.Value = $true; return [IntPtr]3 }
+                $handled.Value = $false
+                return [IntPtr]::Zero
+            })
+        }
+    } catch {}
+})
+
+# 不抢焦点的拖动（不用 DragMove，避免点标题时激活窗口）
+$script:StatusDrag = $null
+$script:StatusDragHeader = $script:StatusWindow.FindName("DragHeader")
+$script:StatusDragHeader.Add_MouseLeftButtonDown({
+    param($s, $e)
+    if ($e.ChangedButton -eq [System.Windows.Input.MouseButton]::Left) {
+        $pt = New-Object Native+POINT
+        [Native]::GetCursorPos([ref]$pt) | Out-Null
+        $script:StatusDrag = @{ StartX = $pt.X; StartY = $pt.Y; Left = $script:StatusWindow.Left; Top = $script:StatusWindow.Top }
+        $script:StatusDragHeader.CaptureMouse() | Out-Null
+        $e.Handled = $true
+    }
+})
+$script:StatusDragHeader.Add_MouseMove({
+    param($s, $e)
+    if ($script:StatusDrag) {
+        $pt = New-Object Native+POINT
+        [Native]::GetCursorPos([ref]$pt) | Out-Null
+        $dpi = [System.Windows.Media.VisualTreeHelper]::GetDpi($script:StatusWindow)
+        $sx = if ($dpi.DpiScaleX -gt 0) { $dpi.DpiScaleX } else { 1.0 }
+        $sy = if ($dpi.DpiScaleY -gt 0) { $dpi.DpiScaleY } else { 1.0 }
+        $script:StatusWindow.Left = $script:StatusDrag.Left + (($pt.X - $script:StatusDrag.StartX) / $sx)
+        $script:StatusWindow.Top  = $script:StatusDrag.Top  + (($pt.Y - $script:StatusDrag.StartY) / $sy)
+    }
+})
+$script:StatusDragHeader.Add_MouseLeftButtonUp({
+    if ($script:StatusDrag) {
+        $script:StatusDrag = $null
+        try { $script:StatusDragHeader.ReleaseMouseCapture() } catch {}
+    }
+})
 $script:MainWindow.FindName("HeaderBar").Add_MouseLeftButtonDown({
     param($s, $e)
     $ancestor = $e.OriginalSource
@@ -1284,7 +2191,20 @@ $script:MainWindow.FindName("HeaderBar").Add_MouseLeftButtonDown({
     try { $script:MainWindow.DragMove() } catch {}
 })
 
-$script:MainWindow.FindName("BtnCloseMain").Add_Click({ [System.Windows.Application]::Current.Shutdown() })
+$script:MainWindow.FindName("BtnCloseMain").Add_Click({ Request-AppExit })
+$script:MainWindow.Add_Closing({
+    param($s, $e)
+    if (-not $script:AllowClose -and $script:UiDirty -and -not $script:UnsavedDialogOpen) {
+        $e.Cancel = $true
+        if (-not $script:UnsavedDialogPending) {
+            $script:UnsavedDialogPending = $true
+            $s.Dispatcher.BeginInvoke([Action]{
+                $script:UnsavedDialogPending = $false
+                Confirm-UnsavedClose
+            }) | Out-Null
+        }
+    }
+})
 
 $script:HintTimer = New-Object System.Windows.Threading.DispatcherTimer
 $script:HintTimer.Interval = [TimeSpan]::FromMilliseconds(1300)
@@ -1304,7 +2224,8 @@ function Show-Toast([string]$text, [int]$DurationMs = 1300) {
         if ($script:HintWindow.IsVisible) { $script:HintWindow.Hide() }
         $screenW = [System.Windows.SystemParameters]::PrimaryScreenWidth
         $screenH = [System.Windows.SystemParameters]::PrimaryScreenHeight
-        $script:HintWindow.Left = ($screenW - 380) / 2
+        $hintW = [double]$script:HintWindow.Width
+        $script:HintWindow.Left = ($screenW - $hintW) / 2
         $script:HintWindow.Top = ($screenH / 2) - 100
         $script:HintWindow.FindName("HintText").Text = $text
         $border = $script:HintWindow.FindName("HintBorder")
@@ -1317,6 +2238,66 @@ function Show-Toast([string]$text, [int]$DurationMs = 1300) {
         $script:HintTimer.Interval = [TimeSpan]::FromMilliseconds($DurationMs)
         $script:HintTimer.Start()
     } catch {}
+}
+
+function Confirm-UnsavedClose {
+    if ($script:UnsavedDialogOpen) { return }
+    $script:UnsavedDialogOpen = $true
+    $script:UnsavedDialogWindow = $null
+    try {
+        $w = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$xamlUnsaved)))
+        $script:UnsavedDialogWindow = $w
+        if ($script:MainWindow.IsVisible) {
+            $w.Owner = $script:MainWindow
+            $w.WindowStartupLocation = "CenterOwner"
+        } else {
+            $w.WindowStartupLocation = "CenterScreen"
+        }
+        $script:UnsavedChoice = "cancel"
+        $w.FindName("BtnUnsavedSave").Add_Click({
+            $script:UnsavedChoice = "save"
+            if ($script:UnsavedDialogWindow) { $script:UnsavedDialogWindow.Close() }
+        })
+        $w.FindName("BtnUnsavedDiscard").Add_Click({
+            $script:UnsavedChoice = "discard"
+            if ($script:UnsavedDialogWindow) { $script:UnsavedDialogWindow.Close() }
+        })
+        $w.FindName("BtnUnsavedCancel").Add_Click({
+            $script:UnsavedChoice = "cancel"
+            if ($script:UnsavedDialogWindow) { $script:UnsavedDialogWindow.Close() }
+        })
+        $w.Add_KeyDown({
+            param($s, $e)
+            if ($e.Key -eq [System.Windows.Input.Key]::Escape) {
+                $script:UnsavedChoice = "cancel"
+                if ($script:UnsavedDialogWindow) { $script:UnsavedDialogWindow.Close() }
+            } elseif ($e.Key -eq [System.Windows.Input.Key]::Enter) {
+                $script:UnsavedChoice = "save"
+                if ($script:UnsavedDialogWindow) { $script:UnsavedDialogWindow.Close() }
+            }
+        })
+        $w.ShowDialog() | Out-Null
+    } catch {} finally {
+        $script:UnsavedDialogOpen = $false
+        $script:UnsavedDialogWindow = $null
+    }
+    if ($script:UnsavedChoice -eq "save") {
+        Read-UI
+        Save-Config
+        Set-UiDirty $false
+        $script:AllowClose = $true
+        [System.Windows.Application]::Current.Shutdown()
+    } elseif ($script:UnsavedChoice -eq "discard") {
+        $script:AllowClose = $true
+        [System.Windows.Application]::Current.Shutdown()
+    }
+}
+
+function Request-AppExit {
+    if ($script:UnsavedDialogOpen -or $script:UnsavedDialogPending) { return }
+    if ($script:UiDirty) { Confirm-UnsavedClose; return }
+    $script:AllowClose = $true
+    [System.Windows.Application]::Current.Shutdown()
 }
 
 $script:StepTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -1333,9 +2314,155 @@ function Show-Panel([string]$name) {
     $anim = New-Object System.Windows.Media.Animation.DoubleAnimation(0, 1, [TimeSpan]::FromMilliseconds(200))
     $target.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $anim)
 }
-$script:MainWindow.FindName("TabFlow").Add_Checked({ Show-Panel "Flow" })
-$script:MainWindow.FindName("TabSettings").Add_Checked({ Show-Panel "Settings" })
-$script:MainWindow.FindName("BtnAddScheme").Add_Click({ Show-Toast "更多方案（枪械售卖等）即将推出" })
+function Update-SchemeCapsules {
+    if (-not $script:SchemeCapsules) { return }
+    foreach ($sch in $script:SchemeDefs) {
+        $btn = $script:SchemeCapsules[$sch.Id]
+        if (-not $btn) { continue }
+        if ($sch.Id -eq $script:ActiveSchemeId) {
+            $btn.Background = New-Brush $sch.Color
+            $btn.Foreground = New-Brush $sch.ActiveForeground
+            $btn.BorderBrush = [System.Windows.Media.Brushes]::Transparent
+        } else {
+            $btn.Background = New-Brush "#1A283B"
+            $btn.Foreground = New-Brush "#A9BBD2"
+            $btn.BorderBrush = [System.Windows.Media.Brushes]::Transparent
+        }
+    }
+    if ($script:SchemeHitZones) {
+        foreach ($sch in $script:SchemeDefs) {
+            $zone = $script:SchemeHitZones[$sch.Id]
+            if ($zone) {
+                $zone.Background = [System.Windows.Media.Brushes]::Transparent
+                if ($sch.Id -eq $script:ActiveSchemeId) { $zone.ToolTip = $null }
+                else { $zone.ToolTip = "点击切换到 $($sch.Name)" }
+            }
+        }
+    }
+    $root = $script:StatusWindow.FindName("RootBorder")
+    if ($root) {
+        $def = Get-SchemeDef $script:ActiveSchemeId
+        $ring = if ($def.Ring) { [string]$def.Ring } else { "#E64F8EF7" }
+        $root.BorderBrush = New-Brush $ring
+    }
+}
+
+function Switch-ActiveScheme([string]$id) {
+    if ($script:State -eq "Running") { Show-Toast "执行中，无法切换方案"; return }
+    if ($id -eq $script:ActiveSchemeId) { return }
+    $def = $null
+    foreach ($sch in $script:SchemeDefs) { if ($sch.Id -eq $id) { $def = $sch; break } }
+    if (-not $def) { return }
+    Read-UI
+    # 主界面页签与小窗胶囊共用同一个“当前方案”，切了就是当前，避免看到 A 实际卖 B
+    $script:ActiveSchemeId = $id
+    $script:EditingScheme = $id
+    $script:Config.ActiveScheme = $id
+    if ($script:SchemeTabs -and $script:SchemeTabs[$id]) {
+        $script:UiBusy = $true
+        $script:SchemeTabs[$id].IsChecked = $true
+        $script:UiBusy = $false
+    }
+    Refresh-UI
+    Save-Config
+    Set-UiDirty $false
+    Show-Toast "已切换：$($def.Name)"
+}
+
+# 构建小窗胶囊（按方案数量自动平分宽度），同时构建覆盖整块左右两半的大热区
+$script:SchemeCapsules = @{}
+$script:SchemeHitZones = @{}
+$capPanel = $script:StatusWindow.FindName("CapsulePanel")
+$hitGrid = $script:StatusWindow.FindName("CapsuleHitGrid")
+$hitGrid.Children.Clear()
+$hitGrid.ColumnDefinitions.Clear()
+$capCount = $script:SchemeDefs.Count
+$capPanel.Children.Clear()
+$capPanel.ColumnDefinitions.Clear()
+for ($i = 0; $i -lt $capCount; $i++) {
+    if ($i -gt 0) {
+        $gapCol = New-Object System.Windows.Controls.ColumnDefinition
+        $gapCol.Width = [System.Windows.GridLength]::new(2)
+        $capPanel.ColumnDefinitions.Add($gapCol)
+    }
+    $col = New-Object System.Windows.Controls.ColumnDefinition
+    $col.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    $capPanel.ColumnDefinitions.Add($col)
+}
+for ($i = 0; $i -lt $capCount; $i++) {
+    $col = New-Object System.Windows.Controls.ColumnDefinition
+    $col.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    $hitGrid.ColumnDefinitions.Add($col)
+}
+for ($i = 0; $i -lt $capCount; $i++) {
+    $sch = $script:SchemeDefs[$i]
+    $btn = New-Object System.Windows.Controls.Button
+    $btn.Content = $sch.Name
+    $btn.Style = $script:StatusWindow.FindResource("CapButton")
+    $btn.HorizontalAlignment = "Stretch"
+    $btn.VerticalAlignment = "Stretch"
+    [System.Windows.Controls.Grid]::SetColumn($btn, $i * 2)
+    $btn.Tag = $sch.Id
+    $btn.Add_Click({
+        param($s, $e)
+        Switch-ActiveScheme ([string]$s.Tag)
+    })
+    $capPanel.Children.Add($btn) | Out-Null
+    $script:SchemeCapsules[$sch.Id] = $btn
+
+    $zone = New-Object System.Windows.Controls.Border
+    $zone.Background = [System.Windows.Media.Brushes]::Transparent
+    $zone.CornerRadius = [System.Windows.CornerRadius]::new(10)
+    $zone.Cursor = [System.Windows.Input.Cursors]::Hand
+    $zone.Tag = $sch.Id
+    $zone.Add_MouseEnter({
+        param($s, $e)
+        if ($script:State -ne "Running" -and ([string]$s.Tag) -ne $script:ActiveSchemeId) {
+            $s.Background = New-Brush "#18FFFFFF"
+        }
+    })
+    $zone.Add_MouseLeave({
+        param($s, $e)
+        $s.Background = [System.Windows.Media.Brushes]::Transparent
+    })
+    $zone.Add_MouseLeftButtonDown({
+        param($s, $e)
+        $e.Handled = $true
+        Switch-ActiveScheme ([string]$s.Tag)
+    })
+    [System.Windows.Controls.Grid]::SetColumn($zone, $i)
+    $hitGrid.Children.Add($zone) | Out-Null
+    $script:SchemeHitZones[$sch.Id] = $zone
+}
+Update-SchemeCapsules
+
+$script:UiBusy = $false
+$script:MainWindow.FindName("TabSettings").Add_Checked({
+    if ($script:UiBusy) { return }
+    Read-UI
+    Show-Panel "Settings"
+})
+$script:MainWindow.FindName("BtnDismissRangeTip").Add_Click({
+    $tip = $script:MainWindow.FindName("RangeDelayTip")
+    if ($tip) { $tip.Visibility = "Collapsed" }
+})
+$script:MainWindow.FindName("BtnGitHub").Add_Click({
+    try {
+        Start-Process "https://github.com/Lin-AxiomSight/LinPivot-Delta-TradeHelper"
+    } catch {
+        Show-Toast "无法打开浏览器，请手动访问 GitHub 仓库" -DurationMs 2200
+    }
+})
+
+# 用户改动任何设置/数值后标记为未保存；程序刷新界面时用 SuppressDirty 屏蔽
+$script:MainWindow.FindName("ChkShowHint").Add_Click({
+    if (-not $script:SuppressDirty) { Set-UiDirty $true }
+})
+foreach ($rbName in @("RbTopLeft", "RbTopRight", "RbCenter", "RbBottomLeft", "RbBottomRight")) {
+    $script:MainWindow.FindName($rbName).Add_Checked({
+        if (-not $script:SuppressDirty -and -not $script:UiBusy) { Set-UiDirty $true }
+    })
+}
 #endregion
 
 #region ---------- 10. 拾取（含坐标防归零修复）----------
@@ -1351,6 +2478,22 @@ function Show-RangeOverlay([int]$initX, [int]$initY) {
     $box     = $ow.FindName("RangeBox")
     $tips    = $ow.FindName("TipsBox")
     $txtLive = $ow.FindName("TxtLiveRange")
+    $btnRangeConfirm = $ow.FindName("BtnRangeConfirm")
+    $btnRangeCancel  = $ow.FindName("BtnRangeCancel")
+
+    $btnRangeConfirm.Add_Click({
+        param($s, $e)
+        $script:isConfirmed = $true
+        try { $script:overlayTimer.Stop() } catch {}
+        $win = [System.Windows.Window]::GetWindow($s)
+        if ($win) { $win.Close() }
+    })
+    $btnRangeCancel.Add_Click({
+        param($s, $e)
+        try { $script:overlayTimer.Stop() } catch {}
+        $win = [System.Windows.Window]::GetWindow($s)
+        if ($win) { $win.Close() }
+    })
 
     $script:curW = 80  # DIP
     $script:curH = 80  # DIP
@@ -1373,12 +2516,14 @@ function Show-RangeOverlay([int]$initX, [int]$initY) {
 
         $rx = [math]::Round(($script:curW * $script:dpiScaleX) / 2)
         $ry = [math]::Round(($script:curH * $script:dpiScaleY) / 2)
-        $txtLive.Text = "当前偏移: X ±$rx, Y ±$ry (物理像素)"
+        $txtLive.Text = "X ±$rx px  ·  Y ±$ry px"
     }
     $updatePos.Invoke()
 
     $ow.Add_MouseLeftButtonDown({
         param($s, $e)
+        $ptTips = $e.GetPosition($tips)
+        if ($ptTips.X -ge 0 -and $ptTips.X -le $tips.ActualWidth -and $ptTips.Y -ge 0 -and $ptTips.Y -le $tips.ActualHeight) { return }
         $pt = $e.GetPosition($ow)
         $script:isDragging = $true
         $script:cx = $pt.X
@@ -1396,6 +2541,7 @@ function Show-RangeOverlay([int]$initX, [int]$initY) {
         }
     })
     $ow.Add_MouseLeftButtonUp({
+        if (-not $script:isDragging) { return }
         $script:isDragging = $false
         $ow.ReleaseMouseCapture()
     })
@@ -1481,23 +2627,63 @@ function Show-RangeOverlay([int]$initX, [int]$initY) {
 }
 
 function Start-GuidedPickup([string]$mode) {
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $script:Config.Screen.W = [int]$b.Width
+    $script:Config.Screen.H = [int]$b.Height
     $sw = $script:Config.Screen.W
     $sh = $script:Config.Screen.H
     $script:MainWindow.Hide()
-    $clickSteps = @($script:StepDefs | Where-Object { $_.Type -eq "click" })
+    $scheme = Get-SchemeDef $script:EditingScheme
+    $schemeData = $script:Config.Schemes[$scheme.Id]
+    $clickSteps = @($scheme.Steps | Where-Object { $_.Type -eq "click" })
     $total = $clickSteps.Count
-    $current = 0
+    if ($total -le 0) { $script:MainWindow.Show(); Refresh-UI; return }
 
-    foreach ($def in $clickSteps) {
-        $current++
+    $updatedIds = @{}
+    $cancelled = $false
+    for ($ci = 0; $ci -lt $total; $ci++) {
+        $def = $clickSteps[$ci]
+        $flowNo = 0
+        for ($di = 0; $di -lt $scheme.Steps.Count; $di++) {
+            if ($scheme.Steps[$di].Id -eq $def.Id) { $flowNo = $di + 1; break }
+        }
+
         $pw = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$xamlPickup)))
-        $pw.FindName("PickupStep").Text   = "步骤 $current/$total"
-        $pw.FindName("PickupLabel").Text  = $def.Label
-        $pw.FindName("PickupPrompt").Text = $def.Prompt
-        $pw.FindName("PickupCoord").Text  = "(-, -)"
+        $script:PickupStepIndex = $ci
+        $pw.Left = [math]::Max(0, ([System.Windows.SystemParameters]::PrimaryScreenWidth - 660) / 2)
+        $pw.Top  = [math]::Max(0, ([System.Windows.SystemParameters]::PrimaryScreenHeight * 0.03))
+        $pw.FindName("PickupTitle").Text   = "$($scheme.Name) · 坐标拾取引导"
+        $pw.FindName("PickupStep").Text    = "坐标 $($ci + 1)/$total  ·  总流程第 $flowNo 步"
+        $pw.FindName("PickupLabel").Text   = $def.Label
+        $pw.FindName("PickupPrompt").Text  = $def.Prompt
+        $pw.FindName("PickupCoord").Text   = "(-, -)"
+
+        # 步骤示意图（放在 guide 子目录；不存在时自动隐藏右栏）
+        $guideWrap = $pw.FindName("GuideWrap")
+        $guideImg  = $pw.FindName("GuideImage")
+        $guideCap  = $pw.FindName("GuideCaption")
+        $guideFile = if ($def.Guide) { [string]$def.Guide } else { "" }
+        $guidePath = if ($guideFile) { Join-Path $script:ScriptDir (Join-Path "guide" $guideFile) } else { "" }
+        if ($guidePath -and (Test-Path -LiteralPath $guidePath)) {
+            try {
+                $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+                $bmp.BeginInit()
+                $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+                $bmp.UriSource = [System.Uri]::new($guidePath)
+                $bmp.EndInit()
+                $guideImg.Source = $bmp
+                if ($def.GuideCaption) { $guideCap.Text = [string]$def.GuideCaption }
+            } catch { $guideWrap.Visibility = "Collapsed" }
+        } else {
+            $guideWrap.Visibility = "Collapsed"
+        }
+
+        $prevBtn = $pw.FindName("BtnPickupPrev")
+        if ($ci -eq 0) { $prevBtn.IsEnabled = $false; $prevBtn.Opacity = 0.35 } else { $prevBtn.IsEnabled = $true; $prevBtn.Opacity = 1.0 }
 
         $script:PickupResult = $null
         $script:PickupActive = $true
+        $script:PickupBack = $false
 
         $script:PickupTimer = New-Object System.Windows.Threading.DispatcherTimer
         $script:PickupTimer.Interval = [TimeSpan]::FromMilliseconds(30)
@@ -1510,25 +2696,37 @@ function Start-GuidedPickup([string]$mode) {
                 $script:PickupTimer.Stop(); $pw.Close()
             } elseif (Test-KeyDown 0x1B) {
                 $script:PickupTimer.Stop(); $script:PickupActive = $false; $pw.Close()
+            } elseif ($script:PickupStepIndex -gt 0 -and (Test-KeyDown 0x76)) {
+                $script:PickupTimer.Stop(); $script:PickupBack = $true; $script:PickupActive = $true; $pw.Close()
             }
         })
         $pw.FindName("BtnPickupClose").Add_Click({
             $script:PickupTimer.Stop(); $script:PickupActive = $false; $pw.Close()
         })
+        $pw.FindName("BtnPickupPrev").Add_Click({
+            if ($script:PickupStepIndex -gt 0) {
+                $script:PickupTimer.Stop(); $script:PickupBack = $true; $script:PickupActive = $true; $pw.Close()
+            }
+        })
 
         Wait-KeyRelease 0x78
+        Wait-KeyRelease 0x76
         $script:PickupTimer.Start()
         $pw.ShowDialog() | Out-Null
         $script:PickupTimer.Stop()
 
-        if (-not $script:PickupActive) { break }
+        if ($script:PickupBack) {
+            if ($ci -gt 0) { $ci -= 2 }   # for 循环末尾会 +1，净效果是回到上一步
+            continue
+        }
+        if (-not $script:PickupActive) { $cancelled = $true; break }
 
         if ($script:PickupResult) {
             $r = $script:PickupResult
             $oldRangeX = 0; $oldRangeY = 0
-            if ($script:Config.Points.ContainsKey($def.Id)) {
-                $oldRangeX = $script:Config.Points[$def.Id].RangeX
-                $oldRangeY = $script:Config.Points[$def.Id].RangeY
+            if ($schemeData.Points.Contains($def.Id)) {
+                $oldRangeX = $schemeData.Points[$def.Id].RangeX
+                $oldRangeY = $schemeData.Points[$def.Id].RangeY
             }
 
             $finalRx = 0
@@ -1548,11 +2746,12 @@ function Start-GuidedPickup([string]$mode) {
             }
             # Exact 模式：finalRx / finalRy 保持 0 —— 彻底清零
 
-            $script:Config.Points[$def.Id] = @{
+            $schemeData.Points[$def.Id] = @{
                 X = $r.X; Y = $r.Y
                 RangeX = $finalRx; RangeY = $finalRy
                 ScreenW = $sw; ScreenH = $sh
             }
+            $updatedIds[$def.Id] = $true
         }
     }
 
@@ -1560,6 +2759,17 @@ function Start-GuidedPickup([string]$mode) {
     Save-Config
     $script:MainWindow.Show()
     Refresh-UI
+    $tip = $script:MainWindow.FindName("RangeDelayTip")
+    if ($tip -and -not $cancelled) {
+        if ($mode -eq "Range") { $tip.Visibility = "Visible" } else { $tip.Visibility = "Collapsed" }
+    }
+    $cnt = $updatedIds.Count
+    if ($cancelled) {
+        if ($cnt -gt 0) { Show-Toast "已取消拾取 · 已确认 $cnt 个坐标已保存" -DurationMs 1900 }
+        else { Show-Toast "已取消拾取" }
+    } else {
+        Show-Toast "$($scheme.Name) 坐标已更新 · 共 $cnt 个点" -DurationMs 1700
+    }
 }
 
 function Show-ModeSelector {
@@ -1567,6 +2777,9 @@ function Show-ModeSelector {
     $mw.Owner = $script:MainWindow
     $script:MainWindow.Hide()
     $script:SelectedMode = ""
+
+    $scheme = Get-SchemeDef $script:EditingScheme
+    $mw.FindName("TxtModeTitle").Text = "坐标拾取 · $($scheme.Name)"
 
     $mw.FindName("BtnModeCancel").Add_Click({ $mw.Close() })
     $mw.FindName("BtnModeExact").Add_Click({ $script:SelectedMode = "Exact"; $mw.Close() })
@@ -1579,6 +2792,26 @@ function Show-ModeSelector {
     } else {
         $script:MainWindow.Show()
     }
+}
+
+function Show-ReadUiAdjustToast {
+    if (-not $script:ReadUiAdjusted) { return }
+    $msg = $script:ReadUiAdjustMsg
+    if ([string]::IsNullOrWhiteSpace($msg)) { $msg = "无效或过低的延迟已自动修正" }
+    Show-Toast $msg -DurationMs 2400
+}
+
+function Open-PickupFlow {
+    Read-UI
+    $adj = $script:ReadUiAdjusted
+    $msg = $script:ReadUiAdjustMsg
+    Save-Config
+    Set-UiDirty $false
+    if ($adj) {
+        if ([string]::IsNullOrWhiteSpace($msg)) { $msg = "无效或过低的延迟已自动修正" }
+        Show-Toast $msg -DurationMs 2000
+    }
+    Show-ModeSelector
 }
 #endregion
 
@@ -1596,10 +2829,17 @@ function Get-AllTextBoxes($element) {
 }
 
 function Refresh-UI {
+    $script:SuppressDirty = $true
     $m = $script:MainWindow
-    $m.FindName("BtnSellKey").Content = $script:Config.Hotkeys.Sell.Name
-    $m.FindName("BtnStopKey").Content = $script:Config.Hotkeys.Stop.Name
+    $sellKeyLbl = $m.FindName("BtnSellKey")
+    $sellKeyLbl.Content = $script:Config.Hotkeys.Sell.Name
+    $sellKeyLbl.Foreground = New-Brush $(if ([int]$script:Config.Hotkeys.Sell.Vk -ge 1) { "#E4E7EC" } else { "#F0C76A" })
+    $stopKeyLbl = $m.FindName("BtnStopKey")
+    $stopKeyLbl.Content = $script:Config.Hotkeys.Stop.Name
+    $stopKeyLbl.Foreground = New-Brush $(if ([int]$script:Config.Hotkeys.Stop.Vk -ge 1) { "#E4E7EC" } else { "#F0C76A" })
     $m.FindName("BtnShowKey").Content = $script:Config.Hotkeys.Show.Name
+    $m.FindName("BtnSellBind").Content = if ([int]$script:Config.Hotkeys.Sell.Vk -ge 1) { "重新绑定" } else { "绑定按键" }
+    $m.FindName("BtnStopBind").Content = if ([int]$script:Config.Hotkeys.Stop.Vk -ge 1) { "重新绑定" } else { "绑定按键" }
     $m.FindName("ChkShowHint").IsChecked = $script:Config.Settings.ShowHintOnHide
     $m.FindName("TxtScreen").Text = "$($script:Config.Screen.W)×$($script:Config.Screen.H)"
 
@@ -1612,41 +2852,85 @@ function Refresh-UI {
         default       { $m.FindName("RbTopRight").IsChecked    = $true }
     }
 
+    $scheme = Get-SchemeDef $script:EditingScheme
+    $sd = $script:Config.Schemes[$scheme.Id]
+    $title = $m.FindName("TxtSchemeTitle")
+    if ($title) {
+        $title.Text = "$($scheme.Name) · 操作流程"
+        $title.Foreground = New-Brush "#EDF2F9"
+    }
+    $accentBar = $m.FindName("FlowAccentBar")
+    if ($accentBar) { $accentBar.Background = New-Brush $scheme.Color }
+
     $list = $m.FindName("PointList")
     $list.Children.Clear()
 
-    foreach ($def in $script:StepDefs) {
+    $stepIdx = 0
+    foreach ($def in $scheme.Steps) {
+        $stepIdx++
         $row = New-Object System.Windows.Controls.Grid
-        $row.Height = 48
+        $row.Height = 45
         $row.Margin = [System.Windows.Thickness]::new(18, 0, 18, 0)
 
-        foreach ($w in @("*", "130", "55", "55", "150")) {
+        foreach ($w in @("*", "130", "55", "55", "150", "60")) {
             $cd = New-Object System.Windows.Controls.ColumnDefinition
             if ($w -eq "*") { $cd.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) }
             else { $cd.Width = [System.Windows.GridLength]::new([double]$w) }
             $row.ColumnDefinitions.Add($cd)
         }
 
+        $namePanel = New-Object System.Windows.Controls.StackPanel
+        $namePanel.Orientation = "Horizontal"
+        $namePanel.VerticalAlignment = "Center"
+
+        $numBadge = New-Object System.Windows.Controls.Border
+        $numBadge.Width = 24; $numBadge.Height = 24; $numBadge.CornerRadius = [System.Windows.CornerRadius]::new(12)
+        $numBadge.Background = New-Brush "#1C2637"
+        $numBadge.VerticalAlignment = "Center"
+        $numBadge.Margin = [System.Windows.Thickness]::new(0, 0, 10, 0)
+        $numTxt = New-Object System.Windows.Controls.TextBlock
+        $numTxt.Text = [string]$stepIdx
+        $numTxt.FontSize = 11; $numTxt.FontWeight = "SemiBold"
+        $numTxt.Foreground = New-Brush "#8AA6D4"
+        $numTxt.HorizontalAlignment = "Center"; $numTxt.VerticalAlignment = "Center"
+        $numBadge.Child = $numTxt
+        $namePanel.Children.Add($numBadge) | Out-Null
+
         $lbl = New-Object System.Windows.Controls.TextBlock
         $lbl.Text = $def.Label
         $lbl.FontSize = 14
-        $lbl.Foreground = New-Brush "#C8CDD8"
+        $lbl.Foreground = New-Brush "#DBE3F0"
         $lbl.VerticalAlignment = "Center"
-        [System.Windows.Controls.Grid]::SetColumn($lbl, 0)
-        $row.Children.Add($lbl) | Out-Null
+        $namePanel.Children.Add($lbl) | Out-Null
+
+        if ($def.Type -eq "key") {
+            $keyTag = New-Object System.Windows.Controls.Border
+            $keyTag.CornerRadius = [System.Windows.CornerRadius]::new(4)
+            $keyTag.Background = New-Brush "#1D2737"
+            $keyTag.Padding = [System.Windows.Thickness]::new(6, 1, 6, 1)
+            $keyTag.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
+            $keyTag.VerticalAlignment = "Center"
+            $keyTagTxt = New-Object System.Windows.Controls.TextBlock
+            $keyTagTxt.Text = "按键"; $keyTagTxt.FontSize = 10.5
+            $keyTagTxt.Foreground = New-Brush "#7F90AA"
+            $keyTag.Child = $keyTagTxt
+            $namePanel.Children.Add($keyTag) | Out-Null
+        }
+        [System.Windows.Controls.Grid]::SetColumn($namePanel, 0)
+        $row.Children.Add($namePanel) | Out-Null
 
         $coord = New-Object System.Windows.Controls.TextBlock
         $coord.FontFamily = New-Object System.Windows.Media.FontFamily("Cascadia Mono, Consolas")
-        $coord.FontSize = 13
+        $coord.FontSize = 12.5
         $coord.VerticalAlignment = "Center"
         if ($def.Type -eq "key") {
             $coord.Text = "--"
-            $coord.Foreground = New-Brush "#7A8194"
+            $coord.Foreground = New-Brush "#59667C"
         } else {
-            $p = $script:Config.Points[$def.Id]
+            $p = $sd.Points[$def.Id]
             if ($p) {
                 $coord.Text = "($($p.X), $($p.Y))"
-                $coord.Foreground = New-Brush "#7A8194"
+                $coord.Foreground = New-Brush "#A9B7CD"
             } else {
                 $coord.Text = "[未配置]"
                 $coord.Foreground = New-Brush "#E57373"
@@ -1655,87 +2939,180 @@ function Refresh-UI {
         [System.Windows.Controls.Grid]::SetColumn($coord, 1)
         $row.Children.Add($coord) | Out-Null
 
-        if ($def.Type -eq "click" -and $script:Config.Points.ContainsKey($def.Id)) {
+        if ($def.Type -eq "click" -and $sd.Points.Contains($def.Id)) {
+            $pt = $sd.Points[$def.Id]
+            $tagVal = "$($scheme.Id)|$($def.Id)"
             $btnRx = New-Object System.Windows.Controls.Button
-            $btnRx.Content = "±$($script:Config.Points[$def.Id].RangeX)"
+            $btnRx.Content = "±$($pt.RangeX)"
             $btnRx.Style = $m.FindResource("BadgeButton")
-            $btnRx.Tag = $def.Id
+            if ([int]$pt.RangeX -gt 0) { $btnRx.Background = New-Brush "#3A2F1F"; $btnRx.Foreground = New-Brush "#F5C06B" }
+            $btnRx.Tag = $tagVal
             $btnRx.HorizontalAlignment = "Left"
             $btnRx.VerticalAlignment = "Center"
+            $btnRx.ToolTip = "点击调整这一步的点击随机范围"
             $btnRx.Add_Click({
                 param($s, $e)
-                $p = $script:Config.Points[$s.Tag]
-                $r = Show-RangeOverlay $p.X $p.Y
+                $parts = ([string]$s.Tag) -split '\|'
+                if ($parts.Count -lt 2) { return }
+                $sp = $script:Config.Schemes[$parts[0]].Points[$parts[1]]
+                if (-not $sp) { return }
+                $r = Show-RangeOverlay $sp.X $sp.Y
                 if ($r) {
-                    $script:Config.Points[$s.Tag].X = $r.X
-                    $script:Config.Points[$s.Tag].Y = $r.Y
-                    $script:Config.Points[$s.Tag].RangeX = $r.RangeX
-                    $script:Config.Points[$s.Tag].RangeY = $r.RangeY
-                    Save-Config; Refresh-UI
+                    $sp.X = $r.X; $sp.Y = $r.Y; $sp.RangeX = $r.RangeX; $sp.RangeY = $r.RangeY
+                    Read-UI
+                    Save-Config
+                    Refresh-UI
+                    Set-UiDirty $false
                 }
             })
             [System.Windows.Controls.Grid]::SetColumn($btnRx, 2)
             $row.Children.Add($btnRx) | Out-Null
 
             $btnRy = New-Object System.Windows.Controls.Button
-            $btnRy.Content = "±$($script:Config.Points[$def.Id].RangeY)"
+            $btnRy.Content = "±$($pt.RangeY)"
             $btnRy.Style = $m.FindResource("BadgeButton")
-            $btnRy.Tag = $def.Id
+            if ([int]$pt.RangeY -gt 0) { $btnRy.Background = New-Brush "#3A2F1F"; $btnRy.Foreground = New-Brush "#F5C06B" }
+            $btnRy.Tag = $tagVal
             $btnRy.HorizontalAlignment = "Left"
             $btnRy.VerticalAlignment = "Center"
+            $btnRy.ToolTip = "点击调整这一步的点击随机范围"
             $btnRy.Add_Click({
                 param($s, $e)
-                $p = $script:Config.Points[$s.Tag]
-                $r = Show-RangeOverlay $p.X $p.Y
+                $parts = ([string]$s.Tag) -split '\|'
+                if ($parts.Count -lt 2) { return }
+                $sp = $script:Config.Schemes[$parts[0]].Points[$parts[1]]
+                if (-not $sp) { return }
+                $r = Show-RangeOverlay $sp.X $sp.Y
                 if ($r) {
-                    $script:Config.Points[$s.Tag].X = $r.X
-                    $script:Config.Points[$s.Tag].Y = $r.Y
-                    $script:Config.Points[$s.Tag].RangeX = $r.RangeX
-                    $script:Config.Points[$s.Tag].RangeY = $r.RangeY
-                    Save-Config; Refresh-UI
+                    $sp.X = $r.X; $sp.Y = $r.Y; $sp.RangeX = $r.RangeX; $sp.RangeY = $r.RangeY
+                    Read-UI
+                    Save-Config
+                    Refresh-UI
+                    Set-UiDirty $false
                 }
             })
             [System.Windows.Controls.Grid]::SetColumn($btnRy, 3)
             $row.Children.Add($btnRy) | Out-Null
         }
 
-        if ($def.Id -ne "s7") {
+        if ($def.HasDelay) {
+            $d = $sd.Delays[$def.Id]
             $spDelay = New-Object System.Windows.Controls.StackPanel
             $spDelay.Orientation = "Horizontal"
             $spDelay.VerticalAlignment = "Center"
 
             $tbMin = New-Object System.Windows.Controls.TextBox
-            $tbMin.Width = 60; $tbMin.Text = $script:Config.Delays.($def.Id).Min
-            $tbMin.Tag = "$($def.Id)_Min"; $tbMin.Style = $m.FindResource("NumberBox")
+            $tbMin.Width = 60; $tbMin.Text = [string]$d.Min
+            $tbMin.Tag = "$($scheme.Id)|$($def.Id)|Min"; $tbMin.Style = $m.FindResource("NumberBox")
+            $tbMin.Add_TextChanged({ if (-not $script:SuppressDirty) { Set-UiDirty $true } })
 
             $tilde = New-Object System.Windows.Controls.TextBlock
-            $tilde.Text = "~"; $tilde.Foreground = New-Brush "#7A8194"
+            $tilde.Text = "~"; $tilde.Foreground = New-Brush "#6F7C92"
             $tilde.Margin = "8,0,8,0"; $tilde.VerticalAlignment = "Center"; $tilde.FontSize = 14
 
             $tbMax = New-Object System.Windows.Controls.TextBox
-            $tbMax.Width = 60; $tbMax.Text = $script:Config.Delays.($def.Id).Max
-            $tbMax.Tag = "$($def.Id)_Max"; $tbMax.Style = $m.FindResource("NumberBox")
+            $tbMax.Width = 60; $tbMax.Text = [string]$d.Max
+            $tbMax.Tag = "$($scheme.Id)|$($def.Id)|Max"; $tbMax.Style = $m.FindResource("NumberBox")
+            $tbMax.Add_TextChanged({ if (-not $script:SuppressDirty) { Set-UiDirty $true } })
+
+            $dFloor = 0
+            $dFk = "$($scheme.Id)|$($def.Id)"
+            if ($script:DelayFloorMap.ContainsKey($dFk)) { $dFloor = [int]$script:DelayFloorMap[$dFk] }
+            $dTip = "安全下限 ${dFloor}ms：低于这个值会自动抬高到 ${dFloor}ms，可自行改大"
+            $tbMin.ToolTip = $dTip
+            $tbMax.ToolTip = $dTip
 
             $spDelay.Children.Add($tbMin) | Out-Null
             $spDelay.Children.Add($tilde) | Out-Null
             $spDelay.Children.Add($tbMax) | Out-Null
             [System.Windows.Controls.Grid]::SetColumn($spDelay, 4)
             $row.Children.Add($spDelay) | Out-Null
+        } elseif ($def.Repeat) {
+            $lblFixed = New-Object System.Windows.Controls.TextBlock
+            $lblFixed.Text = "固定 $($script:RepeatClickWaitMs)ms"
+            $lblFixed.FontSize = 12
+            $lblFixed.Foreground = New-Brush "#667389"
+            $lblFixed.VerticalAlignment = "Center"
+            $lblFixed.ToolTip = "重复点击间隔固定，不抖动、不开放调整（代码常量 RepeatClickWaitMs）"
+            [System.Windows.Controls.Grid]::SetColumn($lblFixed, 4)
+            $row.Children.Add($lblFixed) | Out-Null
+        } else {
+            $dash = New-Object System.Windows.Controls.TextBlock
+            $dash.Text = "—"; $dash.Foreground = New-Brush "#4A5060"; $dash.VerticalAlignment = "Center"
+            [System.Windows.Controls.Grid]::SetColumn($dash, 4)
+            $row.Children.Add($dash) | Out-Null
+        }
+
+        if ($def.Repeat) {
+            $spCount = New-Object System.Windows.Controls.StackPanel
+            $spCount.Orientation = "Horizontal"
+            $spCount.VerticalAlignment = "Center"
+
+            $tbCount = New-Object System.Windows.Controls.TextBox
+            $tbCount.Width = 40; $tbCount.Text = [string]$sd.Repeats[$def.Id]
+            $tbCount.Tag = "$($scheme.Id)|$($def.Id)|Repeat"; $tbCount.Style = $m.FindResource("NumberBox")
+            $tbCount.ToolTip = "重复点击次数（$($script:RepeatMin)~$($script:RepeatMax)，0 = 跳过）"
+            $tbCount.Add_TextChanged({ if (-not $script:SuppressDirty) { Set-UiDirty $true } })
+
+            $lblCi = New-Object System.Windows.Controls.TextBlock
+            $lblCi.Text = "次"; $lblCi.Foreground = New-Brush "#8490A5"; $lblCi.FontSize = 12
+            $lblCi.VerticalAlignment = "Center"; $lblCi.Margin = "5,0,0,0"
+
+            $spCount.Children.Add($tbCount) | Out-Null
+            $spCount.Children.Add($lblCi) | Out-Null
+            [System.Windows.Controls.Grid]::SetColumn($spCount, 5)
+            $row.Children.Add($spCount) | Out-Null
         }
 
         $rowBorder = New-Object System.Windows.Controls.Border
-        $rowBorder.BorderBrush = New-Brush "#22262E"
+        $rowBorder.BorderBrush = New-Brush "#212A37"
         $rowBorder.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
         $rowBorder.Background = [System.Windows.Media.Brushes]::Transparent
         $rowBorder.Child = $row
-        $rowBorder.Add_MouseEnter({ $this.Background = New-Brush "#1E222B" })
+        $rowBorder.Add_MouseEnter({ $this.Background = New-Brush "#1B2330" })
         $rowBorder.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
         $list.Children.Add($rowBorder) | Out-Null
     }
+
+    $clickTotal = 0; $missing = 0
+    foreach ($def in $scheme.Steps) {
+        if ($def.Type -eq "click") {
+            $clickTotal++
+            if (-not $sd.Points.Contains($def.Id)) { $missing++ }
+        }
+    }
+    $emptyCard = $m.FindName("EmptyStateCard")
+    $tableBorder = $m.FindName("TableBorder")
+    $hdrPickup = $m.FindName("BtnPickup")
+    if ($emptyCard -and $tableBorder) {
+        if ($missing -gt 0) {
+            $emptyCard.Visibility = "Visible"
+            $tableBorder.Visibility = "Collapsed"
+            if ($hdrPickup) { $hdrPickup.Visibility = "Collapsed" }
+            $rangeTip = $m.FindName("RangeDelayTip")
+            if ($rangeTip) { $rangeTip.Visibility = "Collapsed" }
+            $titleTxt = $m.FindName("TxtEmptyTitle")
+            if ($titleTxt) { $titleTxt.Text = "先把「$($scheme.Name)」的坐标配好" }
+            $subTxt = $m.FindName("TxtEmptySub")
+            if ($subTxt) { $subTxt.Text = "当前还差 $missing 个点击坐标（共 $clickTotal 个），配齐后自动生成步骤表。" }
+            $emptyBtn = $m.FindName("BtnEmptyPickup")
+            if ($emptyBtn) { $emptyBtn.Content = "开始配置坐标 · 还差 $missing 个" }
+        } else {
+            $emptyCard.Visibility = "Collapsed"
+            $tableBorder.Visibility = "Visible"
+            if ($hdrPickup) { $hdrPickup.Visibility = "Visible" }
+        }
+    }
+    Update-SchemeCapsules
+    Update-StartButton
+    $script:SuppressDirty = $false
+    Update-DirtyIndicator
 }
 
 function Read-UI {
     $m = $script:MainWindow
+    $script:ReadUiAdjusted = $false
+    $script:ReadUiAdjustMsg = ""
     $script:Config.Settings.ShowHintOnHide = [bool]$m.FindName("ChkShowHint").IsChecked
 
     if     ($m.FindName("RbTopRight").IsChecked)    { $script:Config.Settings.StatusPos = "TopRight" }
@@ -1747,25 +3124,107 @@ function Read-UI {
     $list = $m.FindName("PointList")
     foreach ($rowBorder in $list.Children) {
         foreach ($tb in (Get-AllTextBoxes $rowBorder)) {
-            if ($tb.Tag) {
-                $parts = $tb.Tag -split "_"
-                $id = $parts[0]; $typ = $parts[1]
+            if (-not $tb.Tag) { continue }
+            $parts = ([string]$tb.Tag) -split '\|'
+            if ($parts.Count -ne 3) { continue }
+            $sid = $parts[0]; $stid = $parts[1]; $typ = $parts[2]
+            $sd = $script:Config.Schemes[$sid]
+            if ($null -eq $sd) { continue }
+            $stepLabel = $stid
+            $fk = "$sid|$stid"
+            if ($script:StepDefMap.ContainsKey($fk)) { $stepLabel = [string]$script:StepDefMap[$fk].Label }
+            if ($typ -eq "Repeat") {
+                if ($null -eq $sd.Repeats[$stid]) { continue }
                 $val = 0
-                if ([int]::TryParse($tb.Text, [ref]$val) -and $val -ge 0 -and $val -le 10000) {
-                    if ($typ -eq "Min") { $script:Config.Delays.$id.Min = $val }
-                    else                { $script:Config.Delays.$id.Max = $val }
+                if ([int]::TryParse($tb.Text, [ref]$val) -and $val -ge $script:RepeatMin -and $val -le $script:RepeatMax) {
+                    $sd.Repeats[$stid] = [int]$val
+                } else {
+                    $tb.Text = [string]$sd.Repeats[$stid]
+                    if (-not $script:ReadUiAdjusted) { $script:ReadUiAdjustMsg = "「$stepLabel」次数无效，已恢复为 $($sd.Repeats[$stid]) 次" }
+                    $script:ReadUiAdjusted = $true
+                }
+            } else {
+                if ($null -eq $sd.Delays[$stid]) { continue }
+                $floor = 0
+                if ($script:DelayFloorMap.ContainsKey($fk)) { $floor = [int]$script:DelayFloorMap[$fk] }
+                $val = 0
+                if ([int]::TryParse($tb.Text, [ref]$val) -and $val -le $script:MaxDelayMs) {
+                    if ($val -lt $floor) {
+                        $val = $floor
+                        $tb.Text = [string]$val
+                        if (-not $script:ReadUiAdjusted) { $script:ReadUiAdjustMsg = "「$stepLabel」延迟不能低于 ${floor}ms，已调回 ${floor}ms" }
+                        $script:ReadUiAdjusted = $true
+                    }
+                    if ($typ -eq "Min") { $sd.Delays[$stid].Min = [int]$val }
+                    else                { $sd.Delays[$stid].Max = [int]$val }
+                } else {
+                    if ($typ -eq "Min") { $tb.Text = [string]$sd.Delays[$stid].Min }
+                    else                { $tb.Text = [string]$sd.Delays[$stid].Max }
+                    if (-not $script:ReadUiAdjusted) { $script:ReadUiAdjustMsg = "「$stepLabel」延迟输入无效，已恢复原值" }
+                    $script:ReadUiAdjusted = $true
                 }
             }
         }
     }
-    foreach ($k in "s1", "s2", "s3", "s4", "s5", "s6") {
-        if ($script:Config.Delays.$k.Max -lt $script:Config.Delays.$k.Min) {
-            $script:Config.Delays.$k.Max = $script:Config.Delays.$k.Min
+    foreach ($sch in $script:SchemeDefs) {
+        $sd = $script:Config.Schemes[$sch.Id]
+        foreach ($st in $sch.Steps) {
+            if ($st.HasDelay) {
+                $d = $sd.Delays[$st.Id]
+                if ($d.Max -lt $d.Min) {
+                    $d.Max = $d.Min
+                    if (-not $script:ReadUiAdjusted) { $script:ReadUiAdjustMsg = "延迟范围结束值不能小于起始值，已自动对齐" }
+                    $script:ReadUiAdjusted = $true
+                }
+            }
         }
     }
-    Save-Config
 }
 
+function Initialize-SchemeTabs {
+    $panel = $script:MainWindow.FindName("SchemeTabs")
+    $panel.Children.Clear()
+    $script:SchemeTabs = @{}
+    $script:UiBusy = $true
+    foreach ($sch in $script:SchemeDefs) {
+        $rb = New-Object System.Windows.Controls.RadioButton
+        $rb.Content = $sch.Name
+        $rb.GroupName = "MainTab"
+        $rb.Style = $script:MainWindow.FindResource("TabRadio")
+        $rb.Tag = $sch.Id
+        if ($sch.Id -eq $script:EditingScheme) { $rb.IsChecked = $true }
+        $panel.Children.Add($rb) | Out-Null
+        $script:SchemeTabs[$sch.Id] = $rb
+    }
+    $script:UiBusy = $false
+    foreach ($sch in $script:SchemeDefs) {
+        $rb = $script:SchemeTabs[$sch.Id]
+        $rb.Add_Checked({
+            param($s, $e)
+            if ($script:UiBusy) { return }
+            $id = [string]$s.Tag
+            if ($script:State -eq "Running") {
+                Show-Toast "执行中，无法切换方案"
+                $script:UiBusy = $true
+                if ($script:SchemeTabs[$script:EditingScheme]) { $script:SchemeTabs[$script:EditingScheme].IsChecked = $true }
+                $script:UiBusy = $false
+                return
+            }
+            if ($script:EditingScheme -ne $id) {
+                Read-UI
+                $script:EditingScheme = $id
+                $script:ActiveSchemeId = $id
+                $script:Config.ActiveScheme = $id
+                Refresh-UI
+                Save-Config
+                Set-UiDirty $false
+            }
+            Show-Panel "Flow"
+        })
+    }
+}
+
+Initialize-SchemeTabs
 Refresh-UI
 Update-StatusWindowText
 Update-StatusIndicators
@@ -1798,77 +3257,200 @@ function Register-AllHotkeys([switch]$UnregisterOnly) {
     }
     if ($UnregisterOnly) { return }
 
-    [Native]::RegisterHotKey($script:Hwnd, $script:HK_SHOW, 0, [uint32]$script:Config.Hotkeys.Show.Vk) | Out-Null
+    $showVk = [int]$script:Config.Hotkeys.Show.Vk
+    if ($showVk -ge 1) {
+        [Native]::RegisterHotKey($script:Hwnd, $script:HK_SHOW, 0, [uint32]$showVk) | Out-Null
+    }
 
     if ($script:StatusWindow -and $script:StatusWindow.IsVisible) {
-        $sellVk = [uint32]$script:Config.Hotkeys.Sell.Vk
-        $stopVk = [uint32]$script:Config.Hotkeys.Stop.Vk
-        if ($sellVk -eq $stopVk) {
-            [Native]::RegisterHotKey($script:Hwnd, $script:HK_TOGGLE, 0, $sellVk) | Out-Null
+        $sellVk = [int]$script:Config.Hotkeys.Sell.Vk
+        $stopVk = [int]$script:Config.Hotkeys.Stop.Vk
+        $hasSell = $sellVk -ge 1
+        $hasStop = $stopVk -ge 1
+        if ($hasSell -and $hasStop -and $sellVk -eq $stopVk) {
+            [Native]::RegisterHotKey($script:Hwnd, $script:HK_TOGGLE, 0, [uint32]$sellVk) | Out-Null
         } else {
-            [Native]::RegisterHotKey($script:Hwnd, $script:HK_SELL, 0, $sellVk) | Out-Null
-            [Native]::RegisterHotKey($script:Hwnd, $script:HK_STOP, 0, $stopVk) | Out-Null
+            if ($hasSell) { [Native]::RegisterHotKey($script:Hwnd, $script:HK_SELL, 0, [uint32]$sellVk) | Out-Null }
+            if ($hasStop) { [Native]::RegisterHotKey($script:Hwnd, $script:HK_STOP, 0, [uint32]$stopVk) | Out-Null }
         }
     }
 }
 
+function Set-HotkeyBinding([string]$which, [int]$vk) {
+    $labelMap = @{ Sell = "BtnSellKey"; Stop = "BtnStopKey"; Show = "BtnShowKey" }
+    $bindMap = @{ Sell = "BtnSellBind"; Stop = "BtnStopBind"; Show = "BtnShowBind" }
+    $name = if ($vk -ge 1) { Get-KeyNameFromVk $vk } else { "未绑定" }
+    $script:Config.Hotkeys[$which] = @{ Vk = $vk; Name = $name }
+    if ($script:MainWindow) {
+        $lbl = $script:MainWindow.FindName($labelMap[$which])
+        if ($lbl) {
+            $lbl.Content = $name
+            if ($which -ne "Show") {
+                $lbl.Foreground = New-Brush $(if ($vk -ge 1) { "#E4E7EC" } else { "#F0C76A" })
+            }
+        }
+        $bindBtn = $script:MainWindow.FindName($bindMap[$which])
+        if ($bindBtn) { $bindBtn.Content = if ($vk -ge 1) { "重新绑定" } else { "绑定按键" } }
+    }
+    Register-AllHotkeys
+    Save-Config
+}
+
 function Bind-Hotkey([string]$which) {
     $map = @{ Sell = "BtnSellBind"; Stop = "BtnStopBind"; Show = "BtnShowBind" }
-    $labelMap = @{ Sell = "BtnSellKey"; Stop = "BtnStopKey"; Show = "BtnShowKey" }
     $btn = $script:MainWindow.FindName($map[$which])
     $orig = $btn.Content; $btn.Content = "请按键..."; $btn.IsEnabled = $false
     [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action] {}, [System.Windows.Threading.DispatcherPriority]::Render)
     $vk = Wait-ForKeyPress 5000
     $btn.Content = $orig; $btn.IsEnabled = $true
-    if ($vk -ne 0) {
-        $name = Get-KeyNameFromVk $vk
-        $script:Config.Hotkeys.$which = @{ Vk = $vk; Name = $name }
-        $script:MainWindow.FindName($labelMap[$which]).Content = $name
-        Register-AllHotkeys
-        Save-Config
+    if ($vk -ne 0) { Set-HotkeyBinding $which $vk }
+}
+
+function Update-HotkeySetupDialog($dlg) {
+    if (-not $dlg) { return }
+    $sellVk = [int]$script:Config.Hotkeys.Sell.Vk
+    $stopVk = [int]$script:Config.Hotkeys.Stop.Vk
+    $sellName = if ($sellVk -ge 1) { [string]$script:Config.Hotkeys.Sell.Name } else { "未绑定" }
+    $stopName = if ($stopVk -ge 1) { [string]$script:Config.Hotkeys.Stop.Name } else { "未绑定" }
+
+    $ts = $dlg.FindName("TxtSetupSellKey")
+    if ($ts) {
+        $ts.Text = $sellName
+        $ts.Foreground = New-Brush $(if ($sellVk -ge 1) { "#DCE6F5" } else { "#F0C76A" })
     }
+    $tt = $dlg.FindName("TxtSetupStopKey")
+    if ($tt) {
+        $tt.Text = $stopName
+        $tt.Foreground = New-Brush $(if ($stopVk -ge 1) { "#DCE6F5" } else { "#F0C76A" })
+    }
+    $bs = $dlg.FindName("BtnSetupSell")
+    if ($bs) { $bs.Content = if ($sellVk -ge 1) { "重新绑定" } else { "绑定按键" } }
+    $bt = $dlg.FindName("BtnSetupStop")
+    if ($bt) { $bt.Content = if ($stopVk -ge 1) { "重新绑定" } else { "绑定按键" } }
+
+    $start = $dlg.FindName("BtnSetupStart")
+    if ($start) { $start.IsEnabled = ($sellVk -ge 1 -and $stopVk -ge 1) }
+}
+
+function Start-SetupHotkeyBind([string]$which) {
+    $dlg = $script:HotkeySetupDialog
+    if (-not $dlg) { return }
+    $btnName = if ($which -eq "Sell") { "BtnSetupSell" } else { "BtnSetupStop" }
+    $btn = $dlg.FindName($btnName)
+    if (-not $btn) { return }
+    $btn.Content = "请按键..."; $btn.IsEnabled = $false
+    $start = $dlg.FindName("BtnSetupStart")
+    if ($start) { $start.IsEnabled = $false }
+    [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action] {}, [System.Windows.Threading.DispatcherPriority]::Render)
+    $vk = Wait-ForKeyPress 5000
+    $btn.IsEnabled = $true
+    if ($vk -ge 1 -and $vk -ne 27) { Set-HotkeyBinding $which $vk }
+    Update-HotkeySetupDialog $dlg
+}
+
+function Show-HotkeySetupDialog {
+    $dlg = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$xamlHotkeySetup)))
+    $dlg.Owner = $script:MainWindow
+    $script:HotkeySetupDialog = $dlg
+    $script:HotkeySetupAccepted = $false
+    $dlg.FindName("BtnSetupSell").Add_Click({ Start-SetupHotkeyBind "Sell" })
+    $dlg.FindName("BtnSetupStop").Add_Click({ Start-SetupHotkeyBind "Stop" })
+    $dlg.FindName("BtnSetupCancel").Add_Click({ $script:HotkeySetupDialog.Close() })
+    $dlg.FindName("BtnSetupStart").Add_Click({
+        $script:HotkeySetupAccepted = $true
+        $script:HotkeySetupDialog.Close()
+    })
+    $dlg.Add_KeyDown({
+        param($s, $e)
+        if ($e.Key -eq [System.Windows.Input.Key]::Escape) {
+            $e.Handled = $true
+            $script:HotkeySetupDialog.Close()
+        }
+    })
+    Update-HotkeySetupDialog $dlg
+    $dlg.ShowDialog() | Out-Null
+    $script:HotkeySetupDialog = $null
+    return [bool]$script:HotkeySetupAccepted
 }
 
 $script:MainWindow.FindName("BtnSellBind").Add_Click({ Bind-Hotkey "Sell" })
 $script:MainWindow.FindName("BtnStopBind").Add_Click({ Bind-Hotkey "Stop" })
 $script:MainWindow.FindName("BtnShowBind").Add_Click({ Bind-Hotkey "Show" })
 
-$script:MainWindow.FindName("BtnSave").Add_Click({ Read-UI; Show-Toast "配置已保存" })
+$script:MainWindow.FindName("BtnSave").Add_Click({
+    Read-UI
+    Save-Config
+    $adj = $script:ReadUiAdjusted
+    $msg = $script:ReadUiAdjustMsg
+    $rangeTip = $script:MainWindow.FindName("RangeDelayTip")
+    if ($rangeTip) { $rangeTip.Visibility = "Collapsed" }
+    Refresh-UI
+    Set-UiDirty $false
+    if ($adj) {
+        if ([string]::IsNullOrWhiteSpace($msg)) { $msg = "无效或过低的延迟已自动修正" }
+        Show-Toast $msg -DurationMs 2400
+    } else {
+        Show-Toast "配置已保存"
+    }
+})
 
 $script:MainWindow.FindName("BtnStart").Add_Click({
     if ($script:State -eq "Running") { Stop-SellSequence; return }
     Read-UI
-    $missing = @()
-    foreach ($d in $script:StepDefs) {
-        if ($d.Type -eq "click" -and -not $script:Config.Points.ContainsKey($d.Id)) {
-            $missing += $d.Label
-        }
+    $adj = $script:ReadUiAdjusted
+    $msg = $script:ReadUiAdjustMsg
+    Save-Config
+    Set-UiDirty $false
+    $scheme = Get-SchemeDef $script:ActiveSchemeId
+    $missing = 0
+    foreach ($d in $scheme.Steps) {
+        if ($d.Type -eq "click" -and -not $script:Config.Schemes[$scheme.Id].Points.Contains($d.Id)) { $missing++ }
     }
-    if ($missing.Count -gt 0) { Show-Toast "请先配置坐标"; return }
+    if ($missing -gt 0) { Show-Toast "【$($scheme.Name)】还有 $missing 个坐标未配置"; return }
+    $sellVk = [int]$script:Config.Hotkeys.Sell.Vk
+    $stopVk = [int]$script:Config.Hotkeys.Stop.Vk
+    if ($sellVk -lt 1 -or $stopVk -lt 1) {
+        if (-not (Show-HotkeySetupDialog)) { return }
+        $sellVk = [int]$script:Config.Hotkeys.Sell.Vk
+        $stopVk = [int]$script:Config.Hotkeys.Stop.Vk
+        if ($sellVk -lt 1 -or $stopVk -lt 1) { return }
+    }
+    $rangeTip = $script:MainWindow.FindName("RangeDelayTip")
+    if ($rangeTip) { $rangeTip.Visibility = "Collapsed" }
+    if ($adj) {
+        if ([string]::IsNullOrWhiteSpace($msg)) { $msg = "无效或过低的延迟已自动修正" }
+        Show-Toast $msg -DurationMs 2200
+    }
     $script:MainWindow.Hide()
     Show-StatusWindow
+    if (-not $script:WindowHotkeyHintShown) {
+        $script:WindowHotkeyHintShown = $true
+        Show-Toast "小窗显示时，售卖键才会触发（防误触）" -DurationMs 2600
+    }
 })
 
-$script:MainWindow.FindName("BtnPickup").Add_Click({ Show-ModeSelector })
+$script:MainWindow.FindName("BtnPickup").Add_Click({ Open-PickupFlow })
+$script:MainWindow.FindName("BtnEmptyPickup").Add_Click({ Open-PickupFlow })
 
 $script:StatusWindow.FindName("BtnCfg").Add_Click({
     $script:StatusWindow.Hide()
+    if (-not $script:MainWindow.IsVisible) { Refresh-UI }
     $script:MainWindow.Show()
     $script:MainWindow.Activate()
 })
 $script:StatusWindow.FindName("BtnMin").Add_Click({
     $script:StatusWindow.Hide()
     if ($script:Config.Settings.ShowHintOnHide) {
-        Show-Toast "已收起 · 按 $($script:Config.Hotkeys.Show.Name) 唤出"
+        Show-Toast "小窗已收起 · 售卖已暂停，按 $($script:Config.Hotkeys.Show.Name) 唤出" -DurationMs 2000
     }
 })
 $script:StatusWindow.Add_MouseRightButtonUp({
     $menu = New-Object System.Windows.Controls.ContextMenu
-    $m1 = New-Object System.Windows.Controls.MenuItem; $m1.Header = "打开配置"
-    $m1.Add_Click({ $script:StatusWindow.Hide(); $script:MainWindow.Show(); $script:MainWindow.Activate() })
+    $m1 = New-Object System.Windows.Controls.MenuItem; $m1.Header = "打开主界面"
+    $m1.Add_Click({ $script:StatusWindow.Hide(); if (-not $script:MainWindow.IsVisible) { Refresh-UI }; $script:MainWindow.Show(); $script:MainWindow.Activate() })
     $menu.Items.Add($m1) | Out-Null
-    $m2 = New-Object System.Windows.Controls.MenuItem; $m2.Header = "收起窗口"
-    $m2.Add_Click({ $script:StatusWindow.Hide(); if ($script:Config.Settings.ShowHintOnHide) { Show-Toast "已收起 · 按 $($script:Config.Hotkeys.Show.Name) 唤出" } })
+    $m2 = New-Object System.Windows.Controls.MenuItem; $m2.Header = "收起小窗（暂停售卖）"
+    $m2.Add_Click({ $script:StatusWindow.Hide(); if ($script:Config.Settings.ShowHintOnHide) { Show-Toast "小窗已收起 · 售卖已暂停，按 $($script:Config.Hotkeys.Show.Name) 唤出" -DurationMs 2000 } })
     $menu.Items.Add($m2) | Out-Null
     $menu.IsOpen = $true
 })
@@ -1876,6 +3458,15 @@ $script:StatusWindow.Add_MouseRightButtonUp({
 
 #region ---------- 13. 托盘 ----------
 function New-LinTrayIconData {
+    # 优先加载与主界面一致的品牌图标；缺失时退回内置绘制图标
+    $icoPath = Join-Path $script:ScriptDir "assets\logo.ico"
+    if (Test-Path -LiteralPath $icoPath) {
+        try {
+            $fileIcon = [System.Drawing.Icon]::new($icoPath)
+            $fileBmp = $fileIcon.ToBitmap()
+            return @{ Bitmap = $fileBmp; Icon = $fileIcon; HIcon = [IntPtr]::Zero }
+        } catch {}
+    }
     $size = 32
     $bmp = [System.Drawing.Bitmap]::new($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -1909,7 +3500,7 @@ function New-LinTrayIconData {
 $script:TrayIconData = New-LinTrayIconData
 $script:NotifyIcon = New-Object System.Windows.Forms.NotifyIcon
 $script:NotifyIcon.Icon = $script:TrayIconData.Icon
-$script:NotifyIcon.Text = "麟枢 · 三角洲交易行助手"
+$script:NotifyIcon.Text = "麟枢 · 三角洲交易行上架助手"
 $script:NotifyIcon.Visible = $true
 
 $script:NotifyIcon.Add_MouseClick({
@@ -1920,17 +3511,18 @@ $script:NotifyIcon.Add_MouseClick({
 })
 
 $contextMenu = New-Object System.Windows.Forms.ContextMenuStrip
-$menuItemConfig = New-Object System.Windows.Forms.ToolStripMenuItem("打开配置窗口")
+$menuItemConfig = New-Object System.Windows.Forms.ToolStripMenuItem("打开主界面")
 $menuItemConfig.Add_Click({
     $script:MainWindow.Dispatcher.Invoke([Action] {
         $script:StatusWindow.Hide()
+        if (-not $script:MainWindow.IsVisible) { Refresh-UI }
         $script:MainWindow.Show(); $script:MainWindow.Activate()
     })
 })
-$menuItemShowStatus = New-Object System.Windows.Forms.ToolStripMenuItem("显示状态窗")
+$menuItemShowStatus = New-Object System.Windows.Forms.ToolStripMenuItem("显示小窗")
 $menuItemShowStatus.Add_Click({ $script:StatusWindow.Dispatcher.Invoke([Action] { Show-StatusWindow }) })
 $menuItemExit = New-Object System.Windows.Forms.ToolStripMenuItem("完全退出")
-$menuItemExit.Add_Click({ $script:MainWindow.Dispatcher.Invoke([Action] { [System.Windows.Application]::Current.Shutdown() }) })
+$menuItemExit.Add_Click({ $script:MainWindow.Dispatcher.Invoke([Action] { Request-AppExit }) })
 
 $contextMenu.Items.Add($menuItemConfig) | Out-Null
 $contextMenu.Items.Add($menuItemShowStatus) | Out-Null
@@ -1938,15 +3530,20 @@ $contextMenu.Items.Add($menuItemExit) | Out-Null
 $script:NotifyIcon.ContextMenuStrip = $contextMenu
 
 function Show-StatusWindow {
-    $screenW = [System.Windows.SystemParameters]::PrimaryScreenWidth
-    $screenH = [System.Windows.SystemParameters]::PrimaryScreenHeight
-    switch ($script:Config.Settings.StatusPos) {
-        "TopLeft"     { $script:StatusWindow.Left = 40; $script:StatusWindow.Top = 40 }
-        "TopRight"    { $script:StatusWindow.Left = $screenW - 176; $script:StatusWindow.Top = 40 }
-        "BottomLeft"  { $script:StatusWindow.Left = 40; $script:StatusWindow.Top = $screenH - 240 }
-        "BottomRight" { $script:StatusWindow.Left = $screenW - 176; $script:StatusWindow.Top = $screenH - 240 }
-        "Center"      { $script:StatusWindow.Left = ($screenW - 136) / 2; $script:StatusWindow.Top = ($screenH - 200) / 2 }
-        default       { $script:StatusWindow.Left = $screenW - 176; $script:StatusWindow.Top = 40 }
+    if (-not $script:StatusWindow.IsVisible) {
+        $screenW = [System.Windows.SystemParameters]::PrimaryScreenWidth
+        $screenH = [System.Windows.SystemParameters]::PrimaryScreenHeight
+        $sw = [double]$script:StatusWindow.Width
+        $sh = [double]$script:StatusWindow.Height
+        $mg = 24
+        switch ($script:Config.Settings.StatusPos) {
+            "TopLeft"     { $script:StatusWindow.Left = $mg;            $script:StatusWindow.Top = $mg }
+            "TopRight"    { $script:StatusWindow.Left = $screenW - $sw - $mg; $script:StatusWindow.Top = $mg }
+            "BottomLeft"  { $script:StatusWindow.Left = $mg;            $script:StatusWindow.Top = $screenH - $sh - $mg }
+            "BottomRight" { $script:StatusWindow.Left = $screenW - $sw - $mg; $script:StatusWindow.Top = $screenH - $sh - $mg }
+            "Center"      { $script:StatusWindow.Left = ($screenW - $sw) / 2; $script:StatusWindow.Top = ($screenH - $sh) / 2 }
+            default       { $script:StatusWindow.Left = $screenW - $sw - $mg; $script:StatusWindow.Top = $mg }
+        }
     }
 
     $prevFg = [Native]::GetForegroundWindow()
