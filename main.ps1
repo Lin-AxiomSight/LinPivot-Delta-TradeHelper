@@ -118,24 +118,24 @@ $script:MaxDelayMs = 10000
 $script:ConfigVersion = 2
 
 # 多套方案定义。步骤 Id 在同一方案内唯一；HasDelay 表示该步骤后有可配的延迟范围；
-# DelayFloor 为延迟安全下限（低于它会出问题，界面读写和加载配置时都会自动抬高到该值）；Repeat 表示可重复点击并配次数。
+# DelayFloor 为延迟安全下限（低于它会出问题，界面读写和加载配置时都会自动抬高到该值）；NoRange 表示该步骤固定精准坐标、不使用范围模式；Repeat 表示可重复点击并配次数。
 $script:SchemeDefs = @(
     @{
         Id = "collectible"; Name = "收藏品"; Color = "#4F8EF7"; ActiveForeground = "#FFFFFF"; Ring = "#E64F8EF7"
         Steps = @(
-            @{ Id = "s1"; Type = "key";   VkList = @(0x12, 0x44); VkLabel = "Alt+D";      Label = "右键点击出售";     HasDelay = $true;  DelayFloor = 570; Delay = @{ Min = 570; Max = 570 } }
+            @{ Id = "s1"; Type = "key";   VkList = @(0x12, 0x44); VkLabel = "Alt+D";      Label = "右键点击出售";     HasDelay = $true;  DelayFloor = 590; Delay = @{ Min = 590; Max = 590 } }
             @{ Id = "s2"; Type = "click"; Label = "上架按钮";                             Prompt = "在「出售」窗口右下角，找到绿色的【上架】按钮，把鼠标停在按钮正中央"; HasDelay = $true; DelayFloor = 700; Delay = @{ Min = 700; Max = 700 }; Guide = "s2.jpg"; GuideCaption = "出售窗口 → 右下角绿色「上架」按钮" }
-            @{ Id = "s3"; Type = "click"; Label = "点击价格输入框";                       Prompt = "在「上架物品」窗口右下角，找到「参考价格」下面显示数字的【价格输入框】，停在输入框正中央"; HasDelay = $true; DelayFloor = 1; Delay = @{ Min = 1; Max = 1 }; Guide = "s3.jpg"; GuideCaption = "参考价格下方的数字输入框" }
-            @{ Id = "s4"; Type = "key";   VkList = @(0x08, 0x0D); VkLabel = "退格+回车";  Label = "清空价格输入框";   HasDelay = $true;  DelayFloor = 1; Delay = @{ Min = 1; Max = 1 } }
-            @{ Id = "s5"; Type = "click"; Label = "价格柱子选择";                         Prompt = "在左侧柱状图里，找到要卖的价格柱子（通常从右往左第二个），停在柱子正中间"; HasDelay = $true; DelayFloor = 1; Delay = @{ Min = 1; Max = 1 }; Guide = "s5.jpg"; GuideCaption = "左侧柱状图 → 要选的价格柱子" }
-            @{ Id = "s6"; Type = "click"; Label = "选择最大出售数量";                     Prompt = "在右侧「出售数量」滑块条上，把鼠标停在滑块【最右端】的位置"; HasDelay = $true; DelayFloor = 1; Delay = @{ Min = 1; Max = 1 }; Guide = "s6.jpg"; GuideCaption = "出售数量滑块 → 最右端" }
+            @{ Id = "s3"; Type = "click"; Label = "点击价格输入框";                       Prompt = "在「上架物品」窗口右下角，找到「参考价格」下面显示数字的【价格输入框】，停在输入框正中央"; HasDelay = $true; DelayFloor = 20; Delay = @{ Min = 20; Max = 20 }; Guide = "s3.jpg"; GuideCaption = "参考价格下方的数字输入框" }
+            @{ Id = "s4"; Type = "key";   VkList = @(0x08, 0x0D); VkLabel = "退格+回车";  Label = "清空价格输入框";   HasDelay = $true;  DelayFloor = 20; Delay = @{ Min = 20; Max = 20 } }
+            @{ Id = "s5"; Type = "click"; Label = "价格柱子选择";                         Prompt = "在左侧柱状图里，找到要卖的价格柱子（通常从右往左第二个），停在柱子正中间"; HasDelay = $true; DelayFloor = 20; Delay = @{ Min = 20; Max = 20 }; Guide = "s5.jpg"; GuideCaption = "左侧柱状图 → 要选的价格柱子" }
+            @{ Id = "s6"; Type = "click"; Label = "选择最大出售数量";                     Prompt = "在右侧「出售数量」滑块条上，把鼠标停在滑块【最右端】的位置"; HasDelay = $true; DelayFloor = 20; Delay = @{ Min = 20; Max = 20 }; NoRange = $true; Guide = "s6.jpg"; GuideCaption = "出售数量滑块 → 最右端" }
             @{ Id = "s7"; Type = "click"; Label = "最终上架";                             Prompt = "确认价格和数量后，把鼠标停在窗口底部绿色【上架】按钮正中央"; HasDelay = $false; Guide = "s7.jpg"; GuideCaption = "窗口底部绿色「上架」按钮" }
         )
     },
     @{
         Id = "firearm"; Name = "枪支"; Color = "#F5A623"; ActiveForeground = "#14171D"; Ring = "#E6F5A623"
         Steps = @(
-            @{ Id = "f1"; Type = "key";   VkList = @(0x12, 0x44); VkLabel = "Alt+D";      Label = "右键点击出售";     HasDelay = $true;  DelayFloor = 570; Delay = @{ Min = 570; Max = 570 } }
+            @{ Id = "f1"; Type = "key";   VkList = @(0x12, 0x44); VkLabel = "Alt+D";      Label = "右键点击出售";     HasDelay = $true;  DelayFloor = 590; Delay = @{ Min = 590; Max = 590 } }
             @{ Id = "f2"; Type = "click"; Label = "上架按钮";                             Prompt = "在「出售」窗口右下角，找到绿色的【上架】按钮，把鼠标停在按钮正中央"; HasDelay = $true; DelayFloor = 700; Delay = @{ Min = 700; Max = 700 }; Guide = "s2.jpg"; GuideCaption = "出售窗口 → 右下角绿色「上架」按钮" }
             @{ Id = "f3"; Type = "click"; Label = "点减号（调价）";                       Prompt = "在「上架物品」窗口右下角，找到价格输入框左侧的【− 减号】按钮，停在减号正中央"; HasDelay = $false; Repeat = $true; Guide = "f3.jpg"; GuideCaption = "价格输入框左侧的「− 减号」按钮" }
             @{ Id = "f4"; Type = "click"; Label = "最终上架";                             Prompt = "确认价格和数量后，把鼠标停在窗口底部绿色【上架】按钮正中央"; HasDelay = $false; Guide = "s7.jpg"; GuideCaption = "窗口底部绿色「上架」按钮" }
@@ -337,6 +337,7 @@ function Load-Config {
                             [void][int]::TryParse([string]$p.ScreenH, [ref]$ph)
                             if ($rx -lt 0) { $rx = 0 }
                             if ($ry -lt 0) { $ry = 0 }
+                            if ($st.NoRange) { $rx = 0; $ry = 0 }
                             $sd.Points[$st.Id] = @{ X = $x; Y = $y; RangeX = $rx; RangeY = $ry; ScreenW = $pw; ScreenH = $ph }
                         }
                     }
@@ -540,8 +541,8 @@ function Invoke-SellStep([int]$idx) {
     elseif ($def.Type -eq "click") {
         $p = $script:Config.Schemes[$script:ActiveSchemeId].Points[$def.Id]
         if (-not $p) { return }
-        $rx = if ($p.RangeX -gt 0) { $p.RangeX } else { 0 }
-        $ry = if ($p.RangeY -gt 0) { $p.RangeY } else { 0 }
+        $rx = if ($p.RangeX -gt 0 -and -not $def.NoRange) { $p.RangeX } else { 0 }
+        $ry = if ($p.RangeY -gt 0 -and -not $def.NoRange) { $p.RangeY } else { 0 }
         $x = $p.X + $(if ($rx -gt 0) { $script:rng.Next(-$rx, $rx + 1) } else { 0 })
         $y = $p.Y + $(if ($ry -gt 0) { $script:rng.Next(-$ry, $ry + 1) } else { 0 })
 
@@ -601,6 +602,8 @@ function Start-SellSequence {
 }
 
 function Stop-SellSequence([bool]$success = $false) {
+    # 最后一步「上架」抬起后留 20ms 让游戏消费这次点击，再解锁并把鼠标归位
+    if ($success) { Start-Sleep -Milliseconds 20 }
     $restoreX = $script:RoundStartCursorX
     $restoreY = $script:RoundStartCursorY
     $script:RoundStartCursorX = -1
@@ -1553,6 +1556,10 @@ $xamlOverlay = @"
                     </Border>
                 </Grid>
 
+                <Border Background="#2A2114" CornerRadius="7" BorderBrush="#5A4526" BorderThickness="1" Padding="10,8" Margin="0,12,0,0">
+                    <TextBlock Text="范围框必须完全落在目标实际可点击的区域内，设置的范围不能大于按钮的可点击范围；框太大容易点到按钮外面。" FontSize="12" Foreground="#F5C06B" TextWrapping="Wrap"/>
+                </Border>
+
                 <Border Background="#10151D" CornerRadius="8" BorderBrush="#273142" BorderThickness="1" Padding="13,10" Margin="0,14,0,12">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -2470,6 +2477,7 @@ function Show-RangeOverlay([int]$initX, [int]$initY) {
     $ow = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$xamlOverlay)))
 
     $ow.WindowStartupLocation = "Manual"
+    $ow.ResizeMode = "NoResize"
     $ow.Left = 0
     $ow.Top  = 0
     $ow.Width  = [System.Windows.SystemParameters]::PrimaryScreenWidth
@@ -2481,8 +2489,33 @@ function Show-RangeOverlay([int]$initX, [int]$initY) {
     $btnRangeConfirm = $ow.FindName("BtnRangeConfirm")
     $btnRangeCancel  = $ow.FindName("BtnRangeCancel")
 
+    # 确认前直接读取范围框在屏幕上的实际物理像素边界，确保点击落点与看到的框完全一致
+    $script:rangeCaptureValid = $false
+    $script:rangePhysX = 0
+    $script:rangePhysY = 0
+    $script:rangePhysRX = 0
+    $script:rangePhysRY = 0
+    $captureRange = {
+        try {
+            $tl = $box.PointToScreen((New-Object System.Windows.Point(0, 0)))
+            $br = $box.PointToScreen((New-Object System.Windows.Point($box.ActualWidth, $box.ActualHeight)))
+            $left   = [int][math]::Round($tl.X)
+            $top    = [int][math]::Round($tl.Y)
+            $right  = [int][math]::Round($br.X)
+            $bottom = [int][math]::Round($br.Y)
+            $script:rangePhysX  = [int][math]::Round(($left + $right) / 2.0)
+            $script:rangePhysY  = [int][math]::Round(($top + $bottom) / 2.0)
+            $script:rangePhysRX = [int][math]::Max(0, [math]::Floor(($right - $left) / 2.0))
+            $script:rangePhysRY = [int][math]::Max(0, [math]::Floor(($bottom - $top) / 2.0))
+            $script:rangeCaptureValid = $true
+        } catch {
+            $script:rangeCaptureValid = $false
+        }
+    }
+
     $btnRangeConfirm.Add_Click({
         param($s, $e)
+        $captureRange.Invoke()
         $script:isConfirmed = $true
         try { $script:overlayTimer.Stop() } catch {}
         $win = [System.Windows.Window]::GetWindow($s)
@@ -2566,6 +2599,7 @@ function Show-RangeOverlay([int]$initX, [int]$initY) {
         $isF9Down  = ([Native]::GetAsyncKeyState(0x78) -band 0x8000) -ne 0
         $isEscDown = ([Native]::GetAsyncKeyState(0x1B) -band 0x8000) -ne 0
         if ($isF9Down -and -not $script:f9Held) {
+            $captureRange.Invoke()
             $script:isConfirmed = $true
             $script:overlayTimer.Stop()
             $ow.Close()
@@ -2611,7 +2645,15 @@ function Show-RangeOverlay([int]$initX, [int]$initY) {
     $script:overlayTimer.Stop()
 
     if ($script:isConfirmed) {
-        # 修复：此时窗口已关闭，用缓存的 winPhysX/Y 进行数学换算，不再直接调用 PointToScreen
+        if ($script:rangeCaptureValid) {
+            return @{
+                X      = [int]$script:rangePhysX
+                Y      = [int]$script:rangePhysY
+                RangeX = [int]$script:rangePhysRX
+                RangeY = [int]$script:rangePhysRY
+            }
+        }
+        # 兜底：若现场读取屏幕坐标失败，再用关闭前缓存的窗口左上角和 DPI 比例换算
         $physX = $script:winPhysX + $script:cx * $script:dpiScaleX
         $physY = $script:winPhysY + $script:cy * $script:dpiScaleY
         $physRangeX = [math]::Round(($script:curW * $script:dpiScaleX) / 2)
@@ -2731,7 +2773,8 @@ function Start-GuidedPickup([string]$mode) {
 
             $finalRx = 0
             $finalRy = 0
-            if ($mode -eq "Range") {
+            # 「选择最大出售数量」的滑块可点区域极小，即使选了范围模式也固定使用精准坐标
+            if ($mode -eq "Range" -and -not $def.NoRange) {
                 Start-Sleep -Milliseconds 100
                 $rangeData = Show-RangeOverlay $r.X $r.Y
                 if ($rangeData -eq $null) {
@@ -2744,7 +2787,7 @@ function Start-GuidedPickup([string]$mode) {
                     $finalRy = $rangeData.RangeY
                 }
             }
-            # Exact 模式：finalRx / finalRy 保持 0 —— 彻底清零
+            # Exact 模式或 NoRange 步骤：finalRx / finalRy 保持 0 —— 彻底清零
 
             $schemeData.Points[$def.Id] = @{
                 X = $r.X; Y = $r.Y
@@ -2942,55 +2985,70 @@ function Refresh-UI {
         if ($def.Type -eq "click" -and $sd.Points.Contains($def.Id)) {
             $pt = $sd.Points[$def.Id]
             $tagVal = "$($scheme.Id)|$($def.Id)"
+            $noRange = [bool]$def.NoRange
             $btnRx = New-Object System.Windows.Controls.Button
-            $btnRx.Content = "±$($pt.RangeX)"
             $btnRx.Style = $m.FindResource("BadgeButton")
-            if ([int]$pt.RangeX -gt 0) { $btnRx.Background = New-Brush "#3A2F1F"; $btnRx.Foreground = New-Brush "#F5C06B" }
             $btnRx.Tag = $tagVal
             $btnRx.HorizontalAlignment = "Left"
             $btnRx.VerticalAlignment = "Center"
-            $btnRx.ToolTip = "点击调整这一步的点击随机范围"
-            $btnRx.Add_Click({
-                param($s, $e)
-                $parts = ([string]$s.Tag) -split '\|'
-                if ($parts.Count -lt 2) { return }
-                $sp = $script:Config.Schemes[$parts[0]].Points[$parts[1]]
-                if (-not $sp) { return }
-                $r = Show-RangeOverlay $sp.X $sp.Y
-                if ($r) {
-                    $sp.X = $r.X; $sp.Y = $r.Y; $sp.RangeX = $r.RangeX; $sp.RangeY = $r.RangeY
-                    Read-UI
-                    Save-Config
-                    Refresh-UI
-                    Set-UiDirty $false
-                }
-            })
+            if ($noRange) {
+                $btnRx.Content = "精准"
+                $btnRx.IsEnabled = $false
+                $btnRx.Opacity = 0.6
+                $btnRx.ToolTip = "此步骤点击区域很小，固定使用精准坐标，不使用范围模式"
+            } else {
+                $btnRx.Content = "±$($pt.RangeX)"
+                if ([int]$pt.RangeX -gt 0) { $btnRx.Background = New-Brush "#3A2F1F"; $btnRx.Foreground = New-Brush "#F5C06B" }
+                $btnRx.ToolTip = "点击调整这一步的点击随机范围"
+                $btnRx.Add_Click({
+                    param($s, $e)
+                    $parts = ([string]$s.Tag) -split '\|'
+                    if ($parts.Count -lt 2) { return }
+                    $sp = $script:Config.Schemes[$parts[0]].Points[$parts[1]]
+                    if (-not $sp) { return }
+                    $r = Show-RangeOverlay $sp.X $sp.Y
+                    if ($r) {
+                        $sp.X = $r.X; $sp.Y = $r.Y; $sp.RangeX = $r.RangeX; $sp.RangeY = $r.RangeY
+                        Read-UI
+                        Save-Config
+                        Refresh-UI
+                        Set-UiDirty $false
+                    }
+                })
+            }
             [System.Windows.Controls.Grid]::SetColumn($btnRx, 2)
             $row.Children.Add($btnRx) | Out-Null
 
             $btnRy = New-Object System.Windows.Controls.Button
-            $btnRy.Content = "±$($pt.RangeY)"
             $btnRy.Style = $m.FindResource("BadgeButton")
-            if ([int]$pt.RangeY -gt 0) { $btnRy.Background = New-Brush "#3A2F1F"; $btnRy.Foreground = New-Brush "#F5C06B" }
             $btnRy.Tag = $tagVal
             $btnRy.HorizontalAlignment = "Left"
             $btnRy.VerticalAlignment = "Center"
-            $btnRy.ToolTip = "点击调整这一步的点击随机范围"
-            $btnRy.Add_Click({
-                param($s, $e)
-                $parts = ([string]$s.Tag) -split '\|'
-                if ($parts.Count -lt 2) { return }
-                $sp = $script:Config.Schemes[$parts[0]].Points[$parts[1]]
-                if (-not $sp) { return }
-                $r = Show-RangeOverlay $sp.X $sp.Y
-                if ($r) {
-                    $sp.X = $r.X; $sp.Y = $r.Y; $sp.RangeX = $r.RangeX; $sp.RangeY = $r.RangeY
-                    Read-UI
-                    Save-Config
-                    Refresh-UI
-                    Set-UiDirty $false
-                }
-            })
+            if ($noRange) {
+                $btnRy.Content = "—"
+                $btnRy.IsEnabled = $false
+                $btnRy.Opacity = 0.6
+                $btnRy.ToolTip = "此步骤点击区域很小，固定使用精准坐标，不使用范围模式"
+            } else {
+                $btnRy.Content = "±$($pt.RangeY)"
+                if ([int]$pt.RangeY -gt 0) { $btnRy.Background = New-Brush "#3A2F1F"; $btnRy.Foreground = New-Brush "#F5C06B" }
+                $btnRy.ToolTip = "点击调整这一步的点击随机范围"
+                $btnRy.Add_Click({
+                    param($s, $e)
+                    $parts = ([string]$s.Tag) -split '\|'
+                    if ($parts.Count -lt 2) { return }
+                    $sp = $script:Config.Schemes[$parts[0]].Points[$parts[1]]
+                    if (-not $sp) { return }
+                    $r = Show-RangeOverlay $sp.X $sp.Y
+                    if ($r) {
+                        $sp.X = $r.X; $sp.Y = $r.Y; $sp.RangeX = $r.RangeX; $sp.RangeY = $r.RangeY
+                        Read-UI
+                        Save-Config
+                        Refresh-UI
+                        Set-UiDirty $false
+                    }
+                })
+            }
             [System.Windows.Controls.Grid]::SetColumn($btnRy, 3)
             $row.Children.Add($btnRy) | Out-Null
         }
