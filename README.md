@@ -173,8 +173,9 @@ A：为正常注册全局热键；普通用户权限下全局热键可能被操�
 - **作者**：Lin-AxiomSight
 - **项目**：麟枢 LinPivot — 三角洲交易行上架助手
 - **仓库**：https://github.com/Lin-AxiomSight/LinPivot-Delta-TradeHelper
+- **爱发电**：https://ifdian.net/a/Lin-AxiomSight
 
-如果这个项目对你有帮助，欢迎在 GitHub 点个 ⭐ Star 支持作者，你的星星对我很重要。Bug 反馈、新功能建议可提交 Issue；商务与技术交流合作可使用 GitHub 站内私信联系。
+如果这个项目对你有帮助，欢迎在 GitHub 点个 ⭐ Star，或到 [爱发电](https://ifdian.net/a/Lin-AxiomSight) 支持作者，你的支持对我很重要。Bug 反馈、新功能建议可提交 Issue；商务与技术交流合作可使用 GitHub 站内私信联系。
 
 ## License
 
