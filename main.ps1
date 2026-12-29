@@ -7,7 +7,6 @@
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName Microsoft.VisualBasic
 
 Add-Type @"
 using System;
@@ -53,6 +52,7 @@ public class Native {
     const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1;
     const uint KEYEVENTF_KEYUP = 0x0002;
     const uint MOUSEEVENTF_LEFTDOWN = 0x0002, MOUSEEVENTF_LEFTUP = 0x0004;
+    const uint MOUSEEVENTF_MOVE = 0x0001, MOUSEEVENTF_ABSOLUTE = 0x8000, MOUSEEVENTF_VIRTUALDESK = 0x4000;
 
     public static void KeyDown(ushort vk) {
         var a = new INPUT[1]; a[0].type = INPUT_KEYBOARD; a[0].u.ki.wVk = vk;
@@ -68,6 +68,19 @@ public class Native {
     }
     public static void MouseUp() {
         var a = new INPUT[1]; a[0].type = INPUT_MOUSE; a[0].u.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        SendInput(1, a, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
+    // 绝对模式 + 归一化坐标：把光标"真实移动"到虚拟屏幕像素 (x, y)，分步调用可产生可见移动轨迹
+    public static void MoveMouseAbs(int x, int y) {
+        int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77);   // SM_XVIRTUALSCREEN / SM_YVIRTUALSCREEN
+        int vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);   // SM_CXVIRTUALSCREEN / SM_CYVIRTUALSCREEN
+        int dx = (vw <= 1) ? 0 : (int)(((long)(x - vx) * 65535) / (vw - 1));
+        int dy = (vh <= 1) ? 0 : (int)(((long)(y - vy) * 65535) / (vh - 1));
+        var a = new INPUT[1]; a[0].type = INPUT_MOUSE;
+        a[0].u.mi.dx = dx; a[0].u.mi.dy = dy;
+        a[0].u.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
         SendInput(1, a, Marshal.SizeOf(typeof(INPUT)));
     }
 
@@ -123,19 +136,19 @@ $script:SchemeDefs = @(
     @{
         Id = "collectible"; Name = "收藏品"; Color = "#4F8EF7"; ActiveForeground = "#FFFFFF"; Ring = "#E64F8EF7"
         Steps = @(
-            @{ Id = "s1"; Type = "key";   VkList = @(0x12, 0x44); VkLabel = "Alt+D";      Label = "右键点击出售";     HasDelay = $true;  DelayFloor = 590; Delay = @{ Min = 590; Max = 590 } }
+            @{ Id = "s1"; Type = "key";   VkList = @(0x12, 0x44); VkLabel = "Alt+D";      Label = "右键点击出售";     HasDelay = $true;  DelayFloor = 580; Delay = @{ Min = 580; Max = 580 } }
             @{ Id = "s2"; Type = "click"; Label = "上架按钮";                             Prompt = "在「出售」窗口右下角，找到绿色的【上架】按钮，把鼠标停在按钮正中央"; HasDelay = $true; DelayFloor = 700; Delay = @{ Min = 700; Max = 700 }; Guide = "s2.jpg"; GuideCaption = "出售窗口 → 右下角绿色「上架」按钮" }
-            @{ Id = "s3"; Type = "click"; Label = "点击价格输入框";                       Prompt = "在「上架物品」窗口右下角，找到「参考价格」下面显示数字的【价格输入框】，停在输入框正中央"; HasDelay = $true; DelayFloor = 20; Delay = @{ Min = 20; Max = 20 }; Guide = "s3.jpg"; GuideCaption = "参考价格下方的数字输入框" }
-            @{ Id = "s4"; Type = "key";   VkList = @(0x08, 0x0D); VkLabel = "退格+回车";  Label = "清空价格输入框";   HasDelay = $true;  DelayFloor = 20; Delay = @{ Min = 20; Max = 20 } }
-            @{ Id = "s5"; Type = "click"; Label = "价格柱子选择";                         Prompt = "在左侧柱状图里，找到要卖的价格柱子（通常从右往左第二个），停在柱子正中间"; HasDelay = $true; DelayFloor = 20; Delay = @{ Min = 20; Max = 20 }; Guide = "s5.jpg"; GuideCaption = "左侧柱状图 → 要选的价格柱子" }
-            @{ Id = "s6"; Type = "click"; Label = "选择最大出售数量";                     Prompt = "在右侧「出售数量」滑块条上，把鼠标停在滑块【最右端】的位置"; HasDelay = $true; DelayFloor = 20; Delay = @{ Min = 20; Max = 20 }; NoRange = $true; Guide = "s6.jpg"; GuideCaption = "出售数量滑块 → 最右端" }
+            @{ Id = "s3"; Type = "click"; Label = "点击价格输入框";                       Prompt = "在「上架物品」窗口右下角，找到「参考价格」下面显示数字的【价格输入框】，停在输入框正中央"; HasDelay = $true; DelayFloor = 15; Delay = @{ Min = 20; Max = 20 }; Guide = "s3.jpg"; GuideCaption = "参考价格下方的数字输入框" }
+            @{ Id = "s4"; Type = "key";   VkList = @(0x08, 0x0D); VkLabel = "退格+回车";  Label = "退一位并确认";   HasDelay = $true;  DelayFloor = 15; Delay = @{ Min = 20; Max = 20 } }
+            @{ Id = "s5"; Type = "click"; Label = "价格柱子选择";                         Prompt = "在左侧柱状图里，找到要卖的价格柱子（通常从右往左第二个），停在柱子正中间"; HasDelay = $true; DelayFloor = 15; Delay = @{ Min = 20; Max = 20 }; Guide = "s5.jpg"; GuideCaption = "左侧柱状图 → 要选的价格柱子" }
+            @{ Id = "s6"; Type = "click"; Label = "选择最大出售数量";                     Prompt = "在右侧「出售数量」滑块条上，把鼠标停在滑块【最右端】的位置"; HasDelay = $true; DelayFloor = 15; Delay = @{ Min = 20; Max = 20 }; NoRange = $true; Guide = "s6.jpg"; GuideCaption = "出售数量滑块 → 最右端" }
             @{ Id = "s7"; Type = "click"; Label = "最终上架";                             Prompt = "确认价格和数量后，把鼠标停在窗口底部绿色【上架】按钮正中央"; HasDelay = $false; Guide = "s7.jpg"; GuideCaption = "窗口底部绿色「上架」按钮" }
         )
     },
     @{
         Id = "firearm"; Name = "枪支"; Color = "#F5A623"; ActiveForeground = "#14171D"; Ring = "#E6F5A623"
         Steps = @(
-            @{ Id = "f1"; Type = "key";   VkList = @(0x12, 0x44); VkLabel = "Alt+D";      Label = "右键点击出售";     HasDelay = $true;  DelayFloor = 590; Delay = @{ Min = 590; Max = 590 } }
+            @{ Id = "f1"; Type = "key";   VkList = @(0x12, 0x44); VkLabel = "Alt+D";      Label = "右键点击出售";     HasDelay = $true;  DelayFloor = 580; Delay = @{ Min = 580; Max = 580 } }
             @{ Id = "f2"; Type = "click"; Label = "上架按钮";                             Prompt = "在「出售」窗口右下角，找到绿色的【上架】按钮，把鼠标停在按钮正中央"; HasDelay = $true; DelayFloor = 700; Delay = @{ Min = 700; Max = 700 }; Guide = "s2.jpg"; GuideCaption = "出售窗口 → 右下角绿色「上架」按钮" }
             @{ Id = "f3"; Type = "click"; Label = "点减号（调价）";                       Prompt = "在「上架物品」窗口右下角，找到价格输入框左侧的【− 减号】按钮，停在减号正中央"; HasDelay = $false; Repeat = $true; Guide = "f3.jpg"; GuideCaption = "价格输入框左侧的「− 减号」按钮" }
             @{ Id = "f4"; Type = "click"; Label = "最终上架";                             Prompt = "确认价格和数量后，把鼠标停在窗口底部绿色【上架】按钮正中央"; HasDelay = $false; Guide = "s7.jpg"; GuideCaption = "窗口底部绿色「上架」按钮" }
@@ -156,9 +169,9 @@ function New-DefaultConfig {
         Version = $script:ConfigVersion
         ActiveScheme = $script:SchemeDefs[0].Id
         Hotkeys = [ordered]@{
-            Sell = @{ Vk = 0; Name = "未绑定" }
-            Stop = @{ Vk = 0; Name = "未绑定" }
-            Show = @{ Vk = 121; Name = "F10" }
+            Sell = @{ Vk = 0; Mod = 0; Name = "未绑定" }
+            Stop = @{ Vk = 0; Mod = 0; Name = "未绑定" }
+            Show = @{ Vk = 121; Mod = 0; Name = "F10" }
         }
         Settings = @{ ShowHintOnHide = $true; StatusPos = "TopRight" }
         Schemes = [ordered]@{}
@@ -227,6 +240,15 @@ function Get-KeyNameFromVk([int]$vk) {
         default { "VK_$($vk.ToString('X2'))" }
     }
 }
+function Get-HotkeyDisplayName([int]$vk, [int]$mod) {
+    $parts = @()
+    if (($mod -band 0x0002) -ne 0) { $parts += "Ctrl" }
+    if (($mod -band 0x0004) -ne 0) { $parts += "Shift" }
+    if (($mod -band 0x0001) -ne 0) { $parts += "Alt" }
+    $name = Get-KeyNameFromVk $vk
+    if ($parts.Count -gt 0) { return (($parts + $name) -join "+") }
+    return $name
+}
 function Test-KeyDown([int]$vk) { return ([Native]::GetAsyncKeyState($vk) -band 0x8000) -ne 0 }
 function Wait-KeyRelease([int]$vk, [int]$timeoutMs = 2000) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -239,13 +261,19 @@ function Wait-ForKeyPress([int]$timeoutMs = 5000) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     Start-Sleep -Milliseconds 150
     while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+        $mod = 0
+        if (([Native]::GetAsyncKeyState(0x11) -band 0x8000) -ne 0) { $mod = $mod -bor 0x0002 }   # Ctrl
+        if (([Native]::GetAsyncKeyState(0x10) -band 0x8000) -ne 0) { $mod = $mod -bor 0x0004 }   # Shift
+        if (([Native]::GetAsyncKeyState(0x12) -band 0x8000) -ne 0) { $mod = $mod -bor 0x0001 }   # Alt
         for ($vk = 1; $vk -lt 255; $vk++) {
-            if ($vk -eq 0x01 -or $vk -eq 0x02 -or $vk -eq 0x04) { continue }
-            if (([Native]::GetAsyncKeyState($vk) -band 0x8000) -ne 0) { return $vk }
+            if ($vk -eq 0x01 -or $vk -eq 0x02 -or $vk -eq 0x04) { continue }   # 鼠标键
+            if ($vk -eq 0x10 -or $vk -eq 0x11 -or $vk -eq 0x12) { continue }  # 修饰键不作主键
+            if ($vk -eq 0x1B) { continue }                                      # Esc 不可绑
+            if (([Native]::GetAsyncKeyState($vk) -band 0x8000) -ne 0) { return @{ Vk = $vk; Mod = $mod } }
         }
         Start-Sleep -Milliseconds 15
     }
-    return 0
+    return @{ Vk = 0; Mod = 0 }
 }
 function Get-SchemeDef([string]$id) {
     foreach ($s in $script:SchemeDefs) { if ($s.Id -eq $id) { return $s } }
@@ -275,9 +303,11 @@ function Load-Config {
                 if ($h) {
                     $vk = 0
                     if ([int]::TryParse([string]$h.Vk, [ref]$vk) -and $vk -ge 1 -and $vk -le 254) {
+                        $mod = 0
+                        [void][int]::TryParse([string]$h.Mod, [ref]$mod)
                         $nm = [string]$h.Name
-                        if ([string]::IsNullOrWhiteSpace($nm)) { $nm = Get-KeyNameFromVk $vk }
-                        $script:Config.Hotkeys[$k] = @{ Vk = $vk; Name = $nm }
+                        if ([string]::IsNullOrWhiteSpace($nm)) { $nm = Get-HotkeyDisplayName $vk $mod }
+                        $script:Config.Hotkeys[$k] = @{ Vk = $vk; Mod = $mod; Name = $nm }
                     }
                 }
             }
@@ -351,9 +381,9 @@ function Save-Config {
         Version      = $script:ConfigVersion
         ActiveScheme = $script:ActiveSchemeId
         Hotkeys      = [ordered]@{
-            Sell = [ordered]@{ Name = $script:Config.Hotkeys.Sell.Name; Vk = $script:Config.Hotkeys.Sell.Vk }
-            Stop = [ordered]@{ Name = $script:Config.Hotkeys.Stop.Name; Vk = $script:Config.Hotkeys.Stop.Vk }
-            Show = [ordered]@{ Name = $script:Config.Hotkeys.Show.Name; Vk = $script:Config.Hotkeys.Show.Vk }
+            Sell = [ordered]@{ Name = $script:Config.Hotkeys.Sell.Name; Vk = $script:Config.Hotkeys.Sell.Vk; Mod = [int]$script:Config.Hotkeys.Sell.Mod }
+            Stop = [ordered]@{ Name = $script:Config.Hotkeys.Stop.Name; Vk = $script:Config.Hotkeys.Stop.Vk; Mod = [int]$script:Config.Hotkeys.Stop.Mod }
+            Show = [ordered]@{ Name = $script:Config.Hotkeys.Show.Name; Vk = $script:Config.Hotkeys.Show.Vk; Mod = [int]$script:Config.Hotkeys.Show.Mod }
         }
         Settings     = [ordered]@{
             ShowHintOnHide = $script:Config.Settings.ShowHintOnHide
@@ -411,6 +441,21 @@ function Lock-MouseAt([int]$x, [int]$y) {
 function Unlock-Mouse {
     [Native]::ClipCursorRelease()
 }
+
+# —— 已按下键表与输入包装（A2 按下/抬起兜底）——
+$script:HeldKeys = New-Object 'System.Collections.Generic.HashSet[int]'
+function Send-KeyDown([int]$vk) { [Native]::KeyDown([uint16]$vk); [void]$script:HeldKeys.Add($vk) }
+function Send-KeyUp([int]$vk)   { [Native]::KeyUp([uint16]$vk);   [void]$script:HeldKeys.Remove($vk) }
+function Send-MouseDown { [Native]::MouseDown(); [void]$script:HeldKeys.Add(0x01) }
+function Send-MouseUp   { [Native]::MouseUp();   [void]$script:HeldKeys.Remove(0x01) }
+function Release-AllHeldInput {
+    if (-not $script:HeldKeys) { return }
+    $held = @($script:HeldKeys)
+    $script:HeldKeys.Clear()
+    foreach ($vk in $held) {
+        if ($vk -eq 0x01) { [Native]::MouseUp() } else { [Native]::KeyUp([uint16]$vk) }
+    }
+}
 #endregion
 
 #region ---------- 7. 状态机 ----------
@@ -420,6 +465,7 @@ $script:RepeatDone      = 0
 $script:ActiveSteps     = @()
 $script:StepTimer       = $null
 $script:LastStepTime    = 0
+$script:Clock           = [System.Diagnostics.Stopwatch]::StartNew()   # 高精度计时（QPC），替代 TickCount 消除提前触发抖动
 $script:LastHotkeyTime  = 0
 $script:WindowHotkeyHintShown = $false
 $script:StatusWindow    = $null
@@ -442,7 +488,6 @@ $script:UnsavedDialogWindow = $null
 $script:UnsavedChoice = "cancel"
 $script:ReadUiAdjusted = $false
 $script:ReadUiAdjustMsg = ""
-$script:NeedWriteDefaultConfig = $false
 
 function Update-DirtyIndicator {
     if (-not $script:MainWindow) { return }
@@ -522,36 +567,53 @@ function Update-StartButton {
     }
 }
 
-function Invoke-SellStep([int]$idx) {
+function Invoke-SellStep([int]$idx, [bool]$Quick = $false) {
     $def = $script:ActiveSteps[$idx]
-    if ($def.Type -eq "key") {
-        $keys = $def.VkList
-        if ($keys.Count -eq 2 -and $keys[0] -eq 0x12) {
-            [Native]::KeyDown([uint16]$keys[0]); Start-Sleep -Milliseconds 50
-            [Native]::KeyDown([uint16]$keys[1]); Start-Sleep -Milliseconds 60
-            [Native]::KeyUp([uint16]$keys[1]);   Start-Sleep -Milliseconds 20
-            [Native]::KeyUp([uint16]$keys[0])
-        } else {
-            foreach ($vk in $keys) {
-                [Native]::KeyDown([uint16]$vk); Start-Sleep -Milliseconds 20
-                [Native]::KeyUp([uint16]$vk);   Start-Sleep -Milliseconds 30
+    try {
+        if ($def.Type -eq "key") {
+            $keys = $def.VkList
+            if ($keys.Count -eq 2 -and $keys[0] -eq 0x12) {
+                Send-KeyDown ([int]$keys[0]); Start-Sleep -Milliseconds 50
+                Send-KeyDown ([int]$keys[1]); Start-Sleep -Milliseconds 60
+                Send-KeyUp   ([int]$keys[1]); Start-Sleep -Milliseconds 20
+                Send-KeyUp   ([int]$keys[0])
+            } else {
+                foreach ($vk in $keys) {
+                    Send-KeyDown ([int]$vk); Start-Sleep -Milliseconds 20
+                    Send-KeyUp   ([int]$vk); Start-Sleep -Milliseconds 30
+                }
             }
         }
-    }
-    elseif ($def.Type -eq "click") {
-        $p = $script:Config.Schemes[$script:ActiveSchemeId].Points[$def.Id]
-        if (-not $p) { return }
-        $rx = if ($p.RangeX -gt 0 -and -not $def.NoRange) { $p.RangeX } else { 0 }
-        $ry = if ($p.RangeY -gt 0 -and -not $def.NoRange) { $p.RangeY } else { 0 }
-        $x = $p.X + $(if ($rx -gt 0) { $script:rng.Next(-$rx, $rx + 1) } else { 0 })
-        $y = $p.Y + $(if ($ry -gt 0) { $script:rng.Next(-$ry, $ry + 1) } else { 0 })
+        elseif ($def.Type -eq "click") {
+            if ($Quick) {
+                # 连点后续：同一位置直接点，不移动、不解锁、不等 40ms
+                Send-MouseDown; Start-Sleep -Milliseconds 30; Send-MouseUp
+            } else {
+                $p = $script:Config.Schemes[$script:ActiveSchemeId].Points[$def.Id]
+                if (-not $p) { return }
+                $rx = if ($p.RangeX -gt 0 -and -not $def.NoRange) { $p.RangeX } else { 0 }
+                $ry = if ($p.RangeY -gt 0 -and -not $def.NoRange) { $p.RangeY } else { 0 }
+                $x = $p.X + $(if ($rx -gt 0) { $script:rng.Next(-$rx, $rx + 1) } else { 0 })
+                $y = $p.Y + $(if ($ry -gt 0) { $script:rng.Next(-$ry, $ry + 1) } else { 0 })
 
-        Unlock-Mouse
-        [Native]::SetCursorPos($x, $y) | Out-Null
-        Lock-MouseAt $x $y                 # 移动后立刻死锁，覆盖全流程
-        Start-Sleep -Milliseconds 40
-        [Native]::MouseDown(); Start-Sleep -Milliseconds 20
-        [Native]::MouseUp()
+                Unlock-Mouse
+                # 分 4 步真实移动进目标中心（预热游戏 hover 状态，避免 teleport 落空）→ 锁 → 停 40ms → 单击
+                $pt0 = New-Object Native+POINT
+                [Native]::GetCursorPos([ref]$pt0) | Out-Null
+                $steps = 4
+                for ($i = 1; $i -le $steps; $i++) {
+                    $mx = [int][math]::Round($pt0.X + ($x - $pt0.X) * $i / $steps)
+                    $my = [int][math]::Round($pt0.Y + ($y - $pt0.Y) * $i / $steps)
+                    [Native]::MoveMouseAbs($mx, $my)
+                    Start-Sleep -Milliseconds 8
+                }
+                Lock-MouseAt $x $y
+                Start-Sleep -Milliseconds 40
+                Send-MouseDown; Start-Sleep -Milliseconds 30; Send-MouseUp
+            }
+        }
+    } finally {
+        Release-AllHeldInput
     }
 }
 
@@ -587,7 +649,8 @@ function Start-SellSequence {
     $script:StepIndex = 0
     $script:RepeatDone = 0
     $script:State = "Running"
-    $script:LastStepTime = [Environment]::TickCount
+    Register-AllHotkeys                 # Running 时注册 ESC 急停，并保证停止热键常驻
+    $script:LastStepTime = $script:Clock.Elapsed.TotalMilliseconds
     $script:RunStartTime = [DateTime]::Now
 
     # 起手立即锁死人类鼠标，并记住本轮开始时的鼠标位置（本轮结束或被打断时归还）
@@ -609,6 +672,7 @@ function Stop-SellSequence([bool]$success = $false) {
     $script:RoundStartCursorX = -1
     $script:RoundStartCursorY = -1
 
+    Release-AllHeldInput               # 无论何种结束路径，先把已按下的键/鼠标统一抬起
     Unlock-Mouse
     # 无论正常卖完一轮还是中途被打断，都把鼠标放回按下“开始售卖”时的位置
     if ($restoreX -ge 0 -and $restoreY -ge 0) {
@@ -626,6 +690,7 @@ function Stop-SellSequence([bool]$success = $false) {
     }
     # 中途打断不保留进度：一律回到 Idle + 第 0 步，下次按售卖从头开始
     $script:State = "Idle"
+    Register-AllHotkeys                # 离开 Running：注销 ESC 急停，恢复小窗显隐门控
     $script:StepIndex = 0
     $script:RepeatDone = 0
     $script:FocusWarned = $false
@@ -646,7 +711,7 @@ function Update-StatusWindowText {
 function On-StepTimerTick {
     try {
         if ($script:State -ne "Running") { return }
-        $now = [Environment]::TickCount
+        $now = $script:Clock.Elapsed.TotalMilliseconds
         $wait = 0
         $totalSteps = $script:ActiveSteps.Count
         if ($totalSteps -le 0) { Stop-SellSequence; return }
@@ -690,12 +755,12 @@ function On-StepTimerTick {
                 # 次数为 0：跳过本步骤
                 $script:RepeatDone = 0
                 $script:StepIndex++
-                $script:LastStepTime = [Environment]::TickCount
+                $script:LastStepTime = $script:Clock.Elapsed.TotalMilliseconds
                 if ($script:StepIndex -ge $totalSteps) { Stop-SellSequence -success $true }
                 return
             }
-            Invoke-SellStep $script:StepIndex
-            $script:LastStepTime = [Environment]::TickCount
+            Invoke-SellStep $script:StepIndex ($script:RepeatDone -gt 0)
+            $script:LastStepTime = $script:Clock.Elapsed.TotalMilliseconds
             $script:RepeatDone++
             if ($script:RepeatDone -ge $count) {
                 $script:RepeatDone = 0
@@ -706,7 +771,7 @@ function On-StepTimerTick {
         }
 
         Invoke-SellStep $script:StepIndex
-        $script:LastStepTime = [Environment]::TickCount
+        $script:LastStepTime = $script:Clock.Elapsed.TotalMilliseconds
         $script:StepIndex++
         if ($script:StepIndex -ge $totalSteps) { Stop-SellSequence -success $true }
     } catch {
@@ -1351,7 +1416,7 @@ $xamlMain = @"
                             </Border>
 
                             <CheckBox x:Name="ChkShowHint"
-                                      Content="收起小窗时提示“售卖已暂停”和唤出按键"
+                                      Content="提示：打开/收起小窗时显示提示"
                                       Style="{StaticResource ModernCheckBox}"/>
 
                             <Border Height="1" Background="#232B38" Margin="0,14,0,12"/>
@@ -2473,7 +2538,7 @@ foreach ($rbName in @("RbTopLeft", "RbTopRight", "RbCenter", "RbBottomLeft", "Rb
 #endregion
 
 #region ---------- 10. 拾取（含坐标防归零修复）----------
-function Show-RangeOverlay([int]$initX, [int]$initY) {
+function Show-RangeOverlay {
     $ow = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$xamlOverlay)))
 
     $ow.WindowStartupLocation = "Manual"
@@ -2505,8 +2570,8 @@ function Show-RangeOverlay([int]$initX, [int]$initY) {
             $bottom = [int][math]::Round($br.Y)
             $script:rangePhysX  = [int][math]::Round(($left + $right) / 2.0)
             $script:rangePhysY  = [int][math]::Round(($top + $bottom) / 2.0)
-            $script:rangePhysRX = [int][math]::Max(0, [math]::Floor(($right - $left) / 2.0))
-            $script:rangePhysRY = [int][math]::Max(0, [math]::Floor(($bottom - $top) / 2.0))
+            $script:rangePhysRX = [int][math]::Max(0, [math]::Round(($right - $left) / 2.0))
+            $script:rangePhysRY = [int][math]::Max(0, [math]::Round(($bottom - $top) / 2.0))
             $script:rangeCaptureValid = $true
         } catch {
             $script:rangeCaptureValid = $false
@@ -2542,8 +2607,14 @@ function Show-RangeOverlay([int]$initX, [int]$initY) {
     $script:escHeld     = $true
 
     $updatePos = {
-        [System.Windows.Controls.Canvas]::SetLeft($box, $script:cx - ($script:curW / 2))
-        [System.Windows.Controls.Canvas]::SetTop($box, $script:cy - ($script:curH / 2))
+        # 拖拽/缩放后夹紧在屏幕范围内，避免框体跑出可视区
+        $halfW = $script:curW / 2
+        $halfH = $script:curH / 2
+        $script:cx = [Math]::Min([Math]::Max($script:cx, $halfW), $ow.Width - $halfW)
+        $script:cy = [Math]::Min([Math]::Max($script:cy, $halfH), $ow.Height - $halfH)
+
+        [System.Windows.Controls.Canvas]::SetLeft($box, $script:cx - $halfW)
+        [System.Windows.Controls.Canvas]::SetTop($box, $script:cy - $halfH)
         $box.Width  = $script:curW
         $box.Height = $script:curH
 
@@ -2776,7 +2847,7 @@ function Start-GuidedPickup([string]$mode) {
             # 「选择最大出售数量」的滑块可点区域极小，即使选了范围模式也固定使用精准坐标
             if ($mode -eq "Range" -and -not $def.NoRange) {
                 Start-Sleep -Milliseconds 100
-                $rangeData = Show-RangeOverlay $r.X $r.Y
+                $rangeData = Show-RangeOverlay
                 if ($rangeData -eq $null) {
                     $finalRx = $oldRangeX
                     $finalRy = $oldRangeY
@@ -2835,13 +2906,6 @@ function Show-ModeSelector {
     } else {
         $script:MainWindow.Show()
     }
-}
-
-function Show-ReadUiAdjustToast {
-    if (-not $script:ReadUiAdjusted) { return }
-    $msg = $script:ReadUiAdjustMsg
-    if ([string]::IsNullOrWhiteSpace($msg)) { $msg = "无效或过低的延迟已自动修正" }
-    Show-Toast $msg -DurationMs 2400
 }
 
 function Open-PickupFlow {
@@ -3006,7 +3070,7 @@ function Refresh-UI {
                     if ($parts.Count -lt 2) { return }
                     $sp = $script:Config.Schemes[$parts[0]].Points[$parts[1]]
                     if (-not $sp) { return }
-                    $r = Show-RangeOverlay $sp.X $sp.Y
+                    $r = Show-RangeOverlay
                     if ($r) {
                         $sp.X = $r.X; $sp.Y = $r.Y; $sp.RangeX = $r.RangeX; $sp.RangeY = $r.RangeY
                         Read-UI
@@ -3039,7 +3103,7 @@ function Refresh-UI {
                     if ($parts.Count -lt 2) { return }
                     $sp = $script:Config.Schemes[$parts[0]].Points[$parts[1]]
                     if (-not $sp) { return }
-                    $r = Show-RangeOverlay $sp.X $sp.Y
+                    $r = Show-RangeOverlay
                     if ($r) {
                         $sp.X = $r.X; $sp.Y = $r.Y; $sp.RangeX = $r.RangeX; $sp.RangeY = $r.RangeY
                         Read-UI
@@ -3296,9 +3360,10 @@ $script:HK_TOGGLE = 1
 $script:HK_SELL   = 2
 $script:HK_STOP   = 3
 $script:HK_SHOW   = 4
+$script:HK_ESC    = 5
 
 function Invoke-ToggleHotkey {
-    $now = [Environment]::TickCount
+    $now = $script:Clock.Elapsed.TotalMilliseconds
     if (($now - $script:LastHotkeyTime) -lt 300) { return }
     $script:LastHotkeyTime = $now
     if ($script:State -eq "Running") {
@@ -3310,35 +3375,44 @@ function Invoke-ToggleHotkey {
 
 function Register-AllHotkeys([switch]$UnregisterOnly) {
     if ($script:Hwnd -eq [IntPtr]::Zero) { return }
-    foreach ($id in @($script:HK_TOGGLE, $script:HK_SELL, $script:HK_STOP, $script:HK_SHOW)) {
+    foreach ($id in @($script:HK_TOGGLE, $script:HK_SELL, $script:HK_STOP, $script:HK_SHOW, $script:HK_ESC)) {
         [Native]::UnregisterHotKey($script:Hwnd, $id) | Out-Null
     }
     if ($UnregisterOnly) { return }
 
     $showVk = [int]$script:Config.Hotkeys.Show.Vk
+    $showMod = [int]$script:Config.Hotkeys.Show.Mod
     if ($showVk -ge 1) {
-        [Native]::RegisterHotKey($script:Hwnd, $script:HK_SHOW, 0, [uint32]$showVk) | Out-Null
+        [Native]::RegisterHotKey($script:Hwnd, $script:HK_SHOW, [uint32]$showMod, [uint32]$showVk) | Out-Null
     }
 
-    if ($script:StatusWindow -and $script:StatusWindow.IsVisible) {
+    # 售卖/停止热键：小窗可见，或正在售卖（Running）时保持注册；收起小窗不再让停止键失效
+    if ($script:StatusWindow -and ($script:StatusWindow.IsVisible -or $script:State -eq "Running")) {
         $sellVk = [int]$script:Config.Hotkeys.Sell.Vk
         $stopVk = [int]$script:Config.Hotkeys.Stop.Vk
+        $sellMod = [int]$script:Config.Hotkeys.Sell.Mod
+        $stopMod = [int]$script:Config.Hotkeys.Stop.Mod
         $hasSell = $sellVk -ge 1
         $hasStop = $stopVk -ge 1
-        if ($hasSell -and $hasStop -and $sellVk -eq $stopVk) {
-            [Native]::RegisterHotKey($script:Hwnd, $script:HK_TOGGLE, 0, [uint32]$sellVk) | Out-Null
+        if ($hasSell -and $hasStop -and $sellVk -eq $stopVk -and $sellMod -eq $stopMod) {
+            [Native]::RegisterHotKey($script:Hwnd, $script:HK_TOGGLE, [uint32]$sellMod, [uint32]$sellVk) | Out-Null
         } else {
-            if ($hasSell) { [Native]::RegisterHotKey($script:Hwnd, $script:HK_SELL, 0, [uint32]$sellVk) | Out-Null }
-            if ($hasStop) { [Native]::RegisterHotKey($script:Hwnd, $script:HK_STOP, 0, [uint32]$stopVk) | Out-Null }
+            if ($hasSell) { [Native]::RegisterHotKey($script:Hwnd, $script:HK_SELL, [uint32]$sellMod, [uint32]$sellVk) | Out-Null }
+            if ($hasStop) { [Native]::RegisterHotKey($script:Hwnd, $script:HK_STOP, [uint32]$stopMod, [uint32]$stopVk) | Out-Null }
         }
+    }
+
+    # ESC 急停：仅在售卖 Running 期间注册，结束立刻注销，平时绝不占用游戏 ESC
+    if ($script:State -eq "Running") {
+        [Native]::RegisterHotKey($script:Hwnd, $script:HK_ESC, 0, 0x1B) | Out-Null
     }
 }
 
-function Set-HotkeyBinding([string]$which, [int]$vk) {
+function Set-HotkeyBinding([string]$which, [int]$vk, [int]$mod = 0) {
     $labelMap = @{ Sell = "BtnSellKey"; Stop = "BtnStopKey"; Show = "BtnShowKey" }
     $bindMap = @{ Sell = "BtnSellBind"; Stop = "BtnStopBind"; Show = "BtnShowBind" }
-    $name = if ($vk -ge 1) { Get-KeyNameFromVk $vk } else { "未绑定" }
-    $script:Config.Hotkeys[$which] = @{ Vk = $vk; Name = $name }
+    $name = if ($vk -ge 1) { Get-HotkeyDisplayName $vk $mod } else { "未绑定" }
+    $script:Config.Hotkeys[$which] = @{ Vk = $vk; Mod = $mod; Name = $name }
     if ($script:MainWindow) {
         $lbl = $script:MainWindow.FindName($labelMap[$which])
         if ($lbl) {
@@ -3359,9 +3433,9 @@ function Bind-Hotkey([string]$which) {
     $btn = $script:MainWindow.FindName($map[$which])
     $orig = $btn.Content; $btn.Content = "请按键..."; $btn.IsEnabled = $false
     [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action] {}, [System.Windows.Threading.DispatcherPriority]::Render)
-    $vk = Wait-ForKeyPress 5000
+    $r = Wait-ForKeyPress 5000
     $btn.Content = $orig; $btn.IsEnabled = $true
-    if ($vk -ne 0) { Set-HotkeyBinding $which $vk }
+    if ($r.Vk -ne 0) { Set-HotkeyBinding $which $r.Vk $r.Mod }
 }
 
 function Update-HotkeySetupDialog($dlg) {
@@ -3400,9 +3474,9 @@ function Start-SetupHotkeyBind([string]$which) {
     $start = $dlg.FindName("BtnSetupStart")
     if ($start) { $start.IsEnabled = $false }
     [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action] {}, [System.Windows.Threading.DispatcherPriority]::Render)
-    $vk = Wait-ForKeyPress 5000
+    $r = Wait-ForKeyPress 5000
     $btn.IsEnabled = $true
-    if ($vk -ge 1 -and $vk -ne 27) { Set-HotkeyBinding $which $vk }
+    if ($r.Vk -ge 1) { Set-HotkeyBinding $which $r.Vk $r.Mod }
     Update-HotkeySetupDialog $dlg
 }
 
@@ -3483,7 +3557,9 @@ $script:MainWindow.FindName("BtnStart").Add_Click({
     Show-StatusWindow
     if (-not $script:WindowHotkeyHintShown) {
         $script:WindowHotkeyHintShown = $true
-        Show-Toast "小窗显示时，售卖键才会触发（防误触）" -DurationMs 2600
+        if ($script:Config.Settings.ShowHintOnHide) {
+            Show-Toast "小窗显示时，售卖键才会触发（防误触）" -DurationMs 2600
+        }
     }
 })
 
@@ -3496,19 +3572,14 @@ $script:StatusWindow.FindName("BtnCfg").Add_Click({
     $script:MainWindow.Show()
     $script:MainWindow.Activate()
 })
-$script:StatusWindow.FindName("BtnMin").Add_Click({
-    $script:StatusWindow.Hide()
-    if ($script:Config.Settings.ShowHintOnHide) {
-        Show-Toast "小窗已收起 · 售卖已暂停，按 $($script:Config.Hotkeys.Show.Name) 唤出" -DurationMs 2000
-    }
-})
+$script:StatusWindow.FindName("BtnMin").Add_Click({ Hide-StatusWindow })
 $script:StatusWindow.Add_MouseRightButtonUp({
     $menu = New-Object System.Windows.Controls.ContextMenu
     $m1 = New-Object System.Windows.Controls.MenuItem; $m1.Header = "打开主界面"
     $m1.Add_Click({ $script:StatusWindow.Hide(); if (-not $script:MainWindow.IsVisible) { Refresh-UI }; $script:MainWindow.Show(); $script:MainWindow.Activate() })
     $menu.Items.Add($m1) | Out-Null
-    $m2 = New-Object System.Windows.Controls.MenuItem; $m2.Header = "收起小窗（暂停售卖）"
-    $m2.Add_Click({ $script:StatusWindow.Hide(); if ($script:Config.Settings.ShowHintOnHide) { Show-Toast "小窗已收起 · 售卖已暂停，按 $($script:Config.Hotkeys.Show.Name) 唤出" -DurationMs 2000 } })
+    $m2 = New-Object System.Windows.Controls.MenuItem; $m2.Header = "收起小窗"
+    $m2.Add_Click({ Hide-StatusWindow })
     $menu.Items.Add($m2) | Out-Null
     $menu.IsOpen = $true
 })
@@ -3624,6 +3695,17 @@ function Show-StatusWindow {
         [Native]::SetForegroundWindow($prevFg) | Out-Null
     }
 }
+
+function Hide-StatusWindow {
+    $script:StatusWindow.Hide()
+    if ($script:Config.Settings.ShowHintOnHide) {
+        if ($script:State -eq "Running") {
+            Show-Toast "售卖仍在进行，按 $($script:Config.Hotkeys.Stop.Name) 可随时终止" -DurationMs 2200
+        } else {
+            Show-Toast "再次按 $($script:Config.Hotkeys.Show.Name) 唤出" -DurationMs 2000
+        }
+    }
+}
 #endregion
 
 #region ---------- 14. 主入口 ----------
@@ -3639,7 +3721,8 @@ $script:MainWindow.Add_SourceInitialized({
                 $script:HK_TOGGLE { Invoke-ToggleHotkey }
                 $script:HK_SELL   { if ($script:StatusWindow.IsVisible -and $script:State -eq "Idle") { Start-SellSequence } }
                 $script:HK_STOP   { Stop-SellSequence }
-                $script:HK_SHOW   { Show-StatusWindow }
+                $script:HK_ESC    { if ($script:State -eq "Running") { Stop-SellSequence } }
+                $script:HK_SHOW   { if ($script:StatusWindow.IsVisible) { Hide-StatusWindow } else { Show-StatusWindow } }
             }
             $handled.Value = $true
             return
@@ -3653,6 +3736,7 @@ $script:App = New-Object System.Windows.Application
 $script:App.ShutdownMode = "OnMainWindowClose"
 
 $script:App.Add_Exit({
+    Release-AllHeldInput
     Unlock-Mouse
     try { if ($script:StepTimer)    { $script:StepTimer.Stop() } }    catch {}
     try { if ($script:PickupTimer)  { $script:PickupTimer.Stop() } }  catch {}
